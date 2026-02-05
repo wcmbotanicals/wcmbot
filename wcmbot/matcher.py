@@ -48,6 +48,10 @@ KNOB_WIDTH_FRAC = 1.0 / 3.0
 CROP_X_PX = 0
 CROP_Y_PX = 0
 MATCH_DILATE_KERNEL = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+
+# AI matching configuration keys - these are valid config overrides
+# but not included in the default payload
+AI_CONFIG_KEYS = {"use_ai_matching", "ai_model", "ai_device"}
 LOW_SCORE_THRESHOLD = 0.5
 LOW_GRID_SCORE_THRESHOLD = 0.6
 LOW_SCORE_ROTATIONS = [-5, -2.5, 2.5, 5]
@@ -225,11 +229,7 @@ def build_matcher_config(
     for key, value in overrides.items():
         if key in forced_keys:
             continue
-        if key not in payload and key not in (
-            "use_ai_matching",
-            "ai_model",
-            "ai_device",
-        ):
+        if key not in payload and key not in AI_CONFIG_KEYS:
             raise ValueError(f"Unknown matcher override: {key}")
         if key in ("binarize_blur_ksz", "match_blur_ksz"):
             payload[key] = _normalize_kernel(value)
@@ -4653,6 +4653,25 @@ def _match_piece_bgr_against_template(
             template_bin, config.match_blur_ksz, template_blur_cache or {}
         )
 
+    def _run_template_matching():
+        """Helper to run template matching - extracted to avoid duplication."""
+        _, matches = _match_template_multiscale_binary(
+            template_bin,
+            piece_bin,
+            piece_mask_crop,
+            config.cols,
+            config.rows,
+            scales,
+            config.rotations,
+            config,
+            knobs_x=match_knobs_x,
+            knobs_y=match_knobs_y,
+            blur_ksz=config.match_blur_ksz,
+            corr_method=cv2.TM_CCORR_NORMED,
+            template_blur_f32=template_blur_f32,
+        )
+        return matches
+
     # Check if AI matching should be used instead of template matching
     if config.use_ai_matching:
         try:
@@ -4679,57 +4698,15 @@ def _match_piece_bgr_against_template(
                 logger.warning(
                     "AI matching found no matches, falling back to template matching"
                 )
-                _, top_matches = _match_template_multiscale_binary(
-                    template_bin,
-                    piece_bin,
-                    piece_mask_crop,
-                    config.cols,
-                    config.rows,
-                    scales,
-                    config.rotations,
-                    config,
-                    knobs_x=match_knobs_x,
-                    knobs_y=match_knobs_y,
-                    blur_ksz=config.match_blur_ksz,
-                    corr_method=cv2.TM_CCORR_NORMED,
-                    template_blur_f32=template_blur_f32,
-                )
+                top_matches = _run_template_matching()
         except ImportError as e:
             logger.warning(
                 f"AI matching not available: {e}. Falling back to template matching."
             )
-            _, top_matches = _match_template_multiscale_binary(
-                template_bin,
-                piece_bin,
-                piece_mask_crop,
-                config.cols,
-                config.rows,
-                scales,
-                config.rotations,
-                config,
-                knobs_x=match_knobs_x,
-                knobs_y=match_knobs_y,
-                blur_ksz=config.match_blur_ksz,
-                corr_method=cv2.TM_CCORR_NORMED,
-                template_blur_f32=template_blur_f32,
-            )
+            top_matches = _run_template_matching()
     else:
         # Use traditional template matching
-        _, top_matches = _match_template_multiscale_binary(
-            template_bin,
-            piece_bin,
-            piece_mask_crop,
-            config.cols,
-            config.rows,
-            scales,
-            config.rotations,
-            config,
-            knobs_x=match_knobs_x,
-            knobs_y=match_knobs_y,
-            blur_ksz=config.match_blur_ksz,
-            corr_method=cv2.TM_CCORR_NORMED,
-            template_blur_f32=template_blur_f32,
-        )
+        top_matches = _run_template_matching()
     if profile:
         marks.append(("match", time.perf_counter()))
 

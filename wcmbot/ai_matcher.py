@@ -14,6 +14,11 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
+# Heuristic threshold for excellent match confidence.
+# Based on empirical observation that SIFT-LightGlue typically produces
+# 50+ inlier matches for well-aligned puzzle pieces with sufficient texture.
+EXCELLENT_MATCH_INLIERS = 50
+
 
 def _is_vismatch_available() -> bool:
     """Check if vismatch is available."""
@@ -166,8 +171,8 @@ class AIFeatureMatcher:
 
         # Calculate confidence score from number of inliers
         num_inliers = match_result["num_inliers"]
-        # Normalize score to [0, 1] range, using heuristic that 50+ inliers is excellent
-        confidence = min(1.0, num_inliers / 50.0)
+        # Normalize score to [0, 1] range based on empirical threshold
+        confidence = min(1.0, num_inliers / EXCELLENT_MATCH_INLIERS)
 
         # Estimate piece dimensions in template space using homography
         piece_h, piece_w = piece_rgb.shape[:2]
