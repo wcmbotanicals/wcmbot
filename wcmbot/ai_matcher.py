@@ -68,8 +68,8 @@ class AIFeatureMatcher:
         Match a puzzle piece to a template using AI feature matching.
 
         Args:
-            piece_rgb: RGB image of the puzzle piece in (H, W, 3) format
-            template_rgb: RGB image of the template in (H, W, 3) format
+            piece_rgb: RGB image of the puzzle piece in (H, W, 3) format with values in [0, 255]
+            template_rgb: RGB image of the template in (H, W, 3) format with values in [0, 255]
             piece_mask: Optional binary mask of the piece
 
         Returns:
@@ -82,10 +82,13 @@ class AIFeatureMatcher:
                 - H: Homography matrix (3x3)
                 - score: Match confidence score
         """
-        # vismatch expects images in channels-first format (C, H, W)
-        # Convert from (H, W, 3) to (3, H, W)
-        piece_chw = np.transpose(piece_rgb, (2, 0, 1))
-        template_chw = np.transpose(template_rgb, (2, 0, 1))
+        # vismatch expects images in channels-first format (C, H, W) and normalized to [0, 1]
+        # Convert from (H, W, 3) uint8 [0, 255] to (3, H, W) float32 [0, 1]
+        piece_normalized = piece_rgb.astype(np.float32) / 255.0
+        template_normalized = template_rgb.astype(np.float32) / 255.0
+
+        piece_chw = np.transpose(piece_normalized, (2, 0, 1))
+        template_chw = np.transpose(template_normalized, (2, 0, 1))
 
         result = self.matcher(piece_chw, template_chw)
 
