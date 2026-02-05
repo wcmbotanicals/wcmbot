@@ -234,7 +234,7 @@ The AI matcher uses deep learning models from the [vismatch](https://github.com/
 **Features:**
 - Uses state-of-the-art feature matching models like SIFT-LightGlue
 - Automatically estimates piece location, rotation, and scale from keypoint matches
-- Falls back to template matching if AI matching fails
+- Raises an error if matching fails (no silent fallback)
 
 **Installation:**
 ```bash
