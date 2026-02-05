@@ -33,8 +33,9 @@ SAMPLE_PIECES_DIR = (
 )
 
 # Known correct placements from test_matcher_functional.py
+# Used to verify AI matching produces accurate locations
 # Format: (filename, knobs_x, knobs_y, rotation, expected_row, expected_col)
-BASE_CASES = [
+KNOWN_CORRECT_PIECE_PLACEMENTS = [
     ("piece_1.jpg", 0, 0, 90, 7, 25),
     ("piece_2.jpg", 2, 2, 0, 11, 20),
     ("piece_3.jpg", 2, 2, 90, 15, 12),
@@ -131,7 +132,7 @@ def test_find_piece_with_ai_matching():
 @pytest.mark.skipif(not AI_MATCHER_AVAILABLE, reason="vismatch not installed")
 @pytest.mark.parametrize(
     "piece_filename,knobs_x,knobs_y,expected_rot,expected_row,expected_col",
-    BASE_CASES,
+    KNOWN_CORRECT_PIECE_PLACEMENTS,
 )
 def test_ai_matching_finds_correct_locations(
     piece_filename, knobs_x, knobs_y, expected_rot, expected_row, expected_col
@@ -170,8 +171,12 @@ def test_ai_matching_finds_correct_locations(
     assert "col" in match
     assert "rot" in match
 
-    # Verify the location is correct (with some tolerance for AI matching)
-    # AI matching may not be as precise as template matching
+    # Verify the location is correct with tolerance for AI matching imprecision
+    # AI feature matching is less precise than template matching due to:
+    # - Keypoint localization uncertainty
+    # - Homography estimation from discrete point correspondences
+    # - Potential for outliers in the inlier set
+    # Tolerance values determined empirically: 2 cells (~5% of grid), 45° (half quadrant)
     row_diff = abs(match["row"] - expected_row)
     col_diff = abs(match["col"] - expected_col)
 
