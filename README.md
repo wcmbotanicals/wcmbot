@@ -18,6 +18,7 @@ A Gradio web application that helps solve jigsaw puzzles by identifying where in
 ## Features
 
 - **Upload puzzle piece images** and automatically find their position in the template
+- **Multiple matching methods**: Choose between traditional template matching or AI-powered feature matching (SIFT-LightGlue, etc.)
 - **Automatic tab/knob inference** (no manual input required)
 - **Multi-match visualization** with the same diagnostic subplots as the CLI workflow
 - **Zoomable/pannable plots** using Plotly for interactive exploration of match results
@@ -211,15 +212,67 @@ wcmbot/
 - **Plotly**: Interactive zoomable/pannable visualizations
 - **pytest**: Testing framework
 - **Playwright**: Browser automation for E2E tests
+- **vismatch** (optional): AI-powered feature matching with 50+ deep learning models
 
 ## How the Matching Works
 
-The matcher mirrors the performant notebook script:
+The matcher supports two methods: **template matching** (default) and **AI-powered feature matching** (optional).
+
+### Template Matching (Default)
+
+The template matcher mirrors the performant notebook script:
 
 1. **Color segmentation**: Two HSV ranges isolate blue plastic, followed by morphological cleanup and largest-component filtering
 2. **Knob-aware scaling**: Estimates the correct template scale from grid cell dimensions and knob counts
 3. **Binary correlation**: Runs multi-scale, multi-rotation normalized cross-correlation on blurred binary masks with aggressive duplicate suppression
 4. **Top-N ranking**: Keeps several high-confidence candidates, attaches contours, and prepares data for plotting
+
+### AI-Powered Feature Matching (Optional)
+
+The AI matcher uses deep learning models from the [vismatch](https://github.com/gmberton/vismatch) library to find correspondences between puzzle pieces and the template. This method can offer similar or better performance in some cases, especially for pieces with complex textures or when traditional template matching struggles.
+
+**Features:**
+- Uses state-of-the-art feature matching models like SIFT-LightGlue
+- Automatically estimates piece location, rotation, and scale from keypoint matches
+- Falls back to template matching if AI matching fails
+
+**Installation:**
+```bash
+# Install with AI matching support
+pip install -e ".[ai]"
+
+# Or for GPU acceleration
+pip install -e ".[gpu]"  # includes vismatch
+```
+
+**Usage:**
+```python
+from wcmbot.matcher import build_matcher_config, find_piece_in_template
+
+# Enable AI matching with SIFT-LightGlue
+config = build_matcher_config(overrides={
+    "use_ai_matching": True,
+    "ai_model": "sift-lightglue",  # or other vismatch models
+    "ai_device": "cpu",  # or "cuda" for GPU
+})
+
+payload = find_piece_in_template(
+    "piece.jpg",
+    "template.png",
+    knobs_x=1,
+    knobs_y=1,
+    matcher_config=config,
+)
+```
+
+**Available AI Models:**
+The vismatch library supports 50+ models including:
+- `sift-lightglue` (recommended starting point)
+- `superpoint-lightglue`
+- `disk-lightglue`
+- `dedode`
+- `loftr`
+- And many more (see [vismatch documentation](https://github.com/gmberton/vismatch))
 
 ### Configuration
 
@@ -282,3 +335,4 @@ See LICENSE file for details.
 - OpenCV for computer vision capabilities
 - Gradio for the interactive interface
 - HuggingFace for deployment platform
+- [vismatch](https://github.com/gmberton/vismatch) by Gabriele Berton et al. for providing access to state-of-the-art feature matching models
