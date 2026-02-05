@@ -26,7 +26,8 @@ space = "https://huggingface.co/spaces/wcmbotanicals/wcmbot"
 
 [project.optional-dependencies]
 dev = ["ruff", "pytest", "playwright", "pytest-playwright", "versioneer[toml]", "torch"]
-gpu = ["rembg[gpu]", "torch"]
+gpu = ["rembg[gpu]", "torch", "vismatch"]
+ai = ["vismatch"]
 
 [tool.versioneer]
 VCS = "git"
