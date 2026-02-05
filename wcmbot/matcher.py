@@ -225,7 +225,11 @@ def build_matcher_config(
     for key, value in overrides.items():
         if key in forced_keys:
             continue
-        if key not in payload and key not in ("use_ai_matching", "ai_model", "ai_device"):
+        if key not in payload and key not in (
+            "use_ai_matching",
+            "ai_model",
+            "ai_device",
+        ):
             raise ValueError(f"Unknown matcher override: {key}")
         if key in ("binarize_blur_ksz", "match_blur_ksz"):
             payload[key] = _normalize_kernel(value)
@@ -4648,12 +4652,12 @@ def _match_piece_bgr_against_template(
         template_blur_f32 = _get_template_blur_f32(
             template_bin, config.match_blur_ksz, template_blur_cache or {}
         )
-    
+
     # Check if AI matching should be used instead of template matching
     if config.use_ai_matching:
         try:
             from wcmbot.ai_matcher import find_piece_with_ai_matching
-            
+
             ai_device = config.ai_device or ("cuda" if config.use_torch else "cpu")
             ai_matches = find_piece_with_ai_matching(
                 piece_rgb,
@@ -4665,14 +4669,16 @@ def _match_piece_bgr_against_template(
                 model_name=config.ai_model,
                 device=ai_device,
             )
-            
+
             # If AI matching found matches, use them
             if ai_matches:
                 top_matches = ai_matches
                 logger.info(f"AI matching found {len(top_matches)} matches")
             else:
                 # Fallback to template matching if AI matching failed
-                logger.warning("AI matching found no matches, falling back to template matching")
+                logger.warning(
+                    "AI matching found no matches, falling back to template matching"
+                )
                 _, top_matches = _match_template_multiscale_binary(
                     template_bin,
                     piece_bin,
@@ -4689,7 +4695,9 @@ def _match_piece_bgr_against_template(
                     template_blur_f32=template_blur_f32,
                 )
         except ImportError as e:
-            logger.warning(f"AI matching not available: {e}. Falling back to template matching.")
+            logger.warning(
+                f"AI matching not available: {e}. Falling back to template matching."
+            )
             _, top_matches = _match_template_multiscale_binary(
                 template_bin,
                 piece_bin,
