@@ -51,7 +51,12 @@ MATCH_DILATE_KERNEL = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
 
 # AI matching configuration keys - these are valid config overrides
 # but not included in the default payload
-AI_CONFIG_KEYS = {"use_ai_matching", "ai_model", "ai_device"}
+AI_CONFIG_KEYS = {
+    "use_ai_matching",
+    "ai_model",
+    "ai_device",
+    "ai_piece_strategy",
+}
 LOW_SCORE_THRESHOLD = 0.5
 LOW_GRID_SCORE_THRESHOLD = 0.6
 LOW_SCORE_ROTATIONS = [-5, -2.5, 2.5, 5]
@@ -147,6 +152,7 @@ class MatcherConfig:
     use_ai_matching: bool = False
     ai_model: str = "sift-lightglue"
     ai_device: Optional[str] = None
+    ai_piece_strategy: str = "crop"
 
 
 def build_matcher_config(
@@ -223,6 +229,7 @@ def build_matcher_config(
         "use_ai_matching": False,
         "ai_model": "sift-lightglue",
         "ai_device": None,
+        "ai_piece_strategy": "crop",
     }
     if not overrides:
         return MatcherConfig(**payload)
@@ -502,6 +509,17 @@ def _default_torch_device() -> str:
         return "mps"
     if torch.cuda.is_available():
         return "cuda"
+    return "cpu"
+
+
+def _resolve_ai_device(config: MatcherConfig) -> str:
+    if config.ai_device:
+        return str(config.ai_device)
+    if config.use_torch and _torch_available():
+        try:
+            return _default_torch_device()
+        except Exception:
+            return "cpu"
     return "cpu"
 
 
@@ -4672,15 +4690,51 @@ def _match_piece_bgr_against_template(
         )
         return matches
 
+    def _resolve_ai_input(
+        strategy: str,
+        *,
+        full_rgb: np.ndarray,
+        full_mask: np.ndarray,
+        crop_rgb: np.ndarray,
+        crop_mask: np.ndarray,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        mode = (strategy or "crop").strip().lower()
+
+        if mode == "crop":
+            return crop_rgb, crop_mask
+        if mode == "crop_masked":
+            out = crop_rgb.copy()
+            out[crop_mask <= 0] = 255
+            return out, crop_mask
+        if mode == "full":
+            return full_rgb, full_mask
+        if mode == "full_masked":
+            out = full_rgb.copy()
+            out[full_mask <= 0] = 255
+            return out, full_mask
+
+        raise ValueError(
+            "Unknown ai_piece_strategy. Expected one of: "
+            "'crop', 'crop_masked', 'full', 'full_masked'."
+        )
+
     # Check if AI matching should be used instead of template matching
     if config.use_ai_matching:
         from wcmbot.ai_matcher import find_piece_with_ai_matching
 
-        ai_device = config.ai_device or ("cuda" if config.use_torch else "cpu")
+        ai_device = _resolve_ai_device(config)
+        piece_rgb_full = cv2.cvtColor(piece, cv2.COLOR_BGR2RGB)
+        ai_piece_rgb, ai_piece_mask = _resolve_ai_input(
+            config.ai_piece_strategy,
+            full_rgb=piece_rgb_full,
+            full_mask=piece_mask,
+            crop_rgb=piece_rgb,
+            crop_mask=piece_mask_crop,
+        )
         ai_matches = find_piece_with_ai_matching(
-            piece_rgb,
+            ai_piece_rgb,
             template_rgb,
-            piece_mask_crop,
+            ai_piece_mask,
             config.cols,
             config.rows,
             template_bin.shape,

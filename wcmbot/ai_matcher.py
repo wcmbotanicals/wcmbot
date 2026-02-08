@@ -8,6 +8,7 @@ leveraging deep learning models like SIFT-LightGlue for feature matching.
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -18,6 +19,8 @@ logger = logging.getLogger(__name__)
 # Based on empirical observation that SIFT-LightGlue typically produces
 # 50+ inlier matches for well-aligned puzzle pieces with sufficient texture.
 EXCELLENT_MATCH_INLIERS = 50
+_MATCHER_CACHE: Dict[Tuple[str, str], "AIFeatureMatcher"] = {}
+_MATCHER_CACHE_LOCK = threading.Lock()
 
 
 def _is_vismatch_available() -> bool:
@@ -87,10 +90,38 @@ class AIFeatureMatcher:
         piece_normalized = piece_rgb.astype(np.float32) / 255.0
         template_normalized = template_rgb.astype(np.float32) / 255.0
 
+        if piece_mask is not None:
+            if piece_mask.shape[:2] != piece_rgb.shape[:2]:
+                logger.warning(
+                    "Ignoring piece_mask with shape %s for piece with shape %s",
+                    piece_mask.shape,
+                    piece_rgb.shape,
+                )
+            else:
+                if piece_mask.ndim == 3:
+                    mask01 = np.any(piece_mask > 0, axis=2).astype(np.float32)
+                else:
+                    mask01 = (piece_mask > 0).astype(np.float32)
+                mask01 = mask01[:, :, np.newaxis]
+                # Paint background pixels to white so feature extraction focuses on the piece.
+                piece_normalized = piece_normalized * mask01 + (1.0 - mask01)
+
         piece_chw = np.transpose(piece_normalized, (2, 0, 1))
         template_chw = np.transpose(template_normalized, (2, 0, 1))
 
-        result = self.matcher(piece_chw, template_chw)
+        try:
+            result = self.matcher(piece_chw, template_chw)
+        except Exception as exc:
+            logger.warning("AI matcher call failed: %s", exc)
+            return {
+                "matched_kpts0": np.empty((0, 2), dtype=np.float32),
+                "matched_kpts1": np.empty((0, 2), dtype=np.float32),
+                "inlier_kpts0": np.empty((0, 2), dtype=np.float32),
+                "inlier_kpts1": np.empty((0, 2), dtype=np.float32),
+                "num_inliers": 0,
+                "H": None,
+                "score": 0.0,
+            }
 
         return result
 
@@ -220,6 +251,22 @@ class AIFeatureMatcher:
         return [match]
 
 
+def clear_ai_matcher_cache() -> None:
+    """Clear cached AI matcher instances."""
+    with _MATCHER_CACHE_LOCK:
+        _MATCHER_CACHE.clear()
+
+
+def _get_cached_ai_matcher(model_name: str, device: str) -> AIFeatureMatcher:
+    key = (str(model_name), str(device))
+    with _MATCHER_CACHE_LOCK:
+        matcher = _MATCHER_CACHE.get(key)
+        if matcher is None:
+            matcher = AIFeatureMatcher(model_name=model_name, device=device)
+            _MATCHER_CACHE[key] = matcher
+    return matcher
+
+
 def find_piece_with_ai_matching(
     piece_rgb: np.ndarray,
     template_rgb: np.ndarray,
@@ -249,7 +296,7 @@ def find_piece_with_ai_matching(
     Returns:
         List of match dictionaries sorted by confidence
     """
-    matcher = AIFeatureMatcher(model_name=model_name, device=device)
+    matcher = _get_cached_ai_matcher(model_name=model_name, device=device)
     return matcher.estimate_grid_position(
         piece_rgb, template_rgb, piece_mask, grid_cols, grid_rows, template_shape
     )

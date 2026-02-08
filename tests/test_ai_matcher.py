@@ -1,12 +1,20 @@
 """Tests for AI-based feature matching using vismatch."""
 
 import os
+import sys
+import types
 
 import cv2
 import numpy as np
 import pytest
 
-from wcmbot.matcher import build_matcher_config, find_piece_in_template
+from wcmbot.matcher import (
+    MatcherConfig,
+    _match_piece_bgr_against_template,
+    _resolve_ai_device,
+    build_matcher_config,
+    find_piece_in_template,
+)
 from wcmbot.template_settings import load_template_registry
 
 # Try to import AI matcher components
@@ -14,11 +22,14 @@ try:
     from wcmbot.ai_matcher import (
         AIFeatureMatcher,
         _is_vismatch_available,
+        clear_ai_matcher_cache,
         find_piece_with_ai_matching,
     )
 
     AI_MATCHER_AVAILABLE = _is_vismatch_available()
 except ImportError:
+    AIFeatureMatcher = None
+    clear_ai_matcher_cache = None
     AI_MATCHER_AVAILABLE = False
 
 
@@ -42,6 +53,254 @@ KNOWN_CORRECT_PIECE_PLACEMENTS = [
     ("piece_4.jpg", 1, 1, 0, 13, 27),
     ("piece_5.jpg", 0, 2, 180, 11, 6),
 ]
+
+
+def test_ai_matcher_applies_piece_mask(monkeypatch):
+    """Mask pixels outside the piece should be painted white before matching."""
+    assert AIFeatureMatcher is not None
+
+    captured = {}
+
+    class DummyMatcher:
+        def __call__(self, img0, img1):
+            captured["img0"] = img0
+            captured["img1"] = img1
+            return {"num_inliers": 0, "H": None}
+
+    fake_vismatch = types.SimpleNamespace(
+        get_matcher=lambda _name, device="cpu": DummyMatcher()
+    )
+    monkeypatch.setitem(sys.modules, "vismatch", fake_vismatch)
+
+    matcher = AIFeatureMatcher(model_name="sift-lightglue", device="cpu")
+
+    piece_rgb = np.array(
+        [
+            [[10, 20, 30], [40, 50, 60]],
+            [[70, 80, 90], [100, 110, 120]],
+        ],
+        dtype=np.uint8,
+    )
+    template_rgb = np.full((2, 2, 3), 127, dtype=np.uint8)
+    piece_mask = np.array([[1, 0], [0, 1]], dtype=np.uint8)
+
+    matcher.match_piece_to_template(piece_rgb, template_rgb, piece_mask)
+
+    piece_sent = np.transpose(captured["img0"], (1, 2, 0))
+    expected_fg = piece_rgb.astype(np.float32) / 255.0
+
+    assert np.allclose(piece_sent[0, 0], expected_fg[0, 0])
+    assert np.allclose(piece_sent[1, 1], expected_fg[1, 1])
+    assert np.allclose(piece_sent[0, 1], 1.0)
+    assert np.allclose(piece_sent[1, 0], 1.0)
+
+
+def test_resolve_ai_device_uses_backend_for_torch(monkeypatch):
+    config = MatcherConfig(use_torch=True, ai_device=None)
+    monkeypatch.setattr("wcmbot.matcher._torch_available", lambda: True)
+    monkeypatch.setattr("wcmbot.matcher._default_torch_device", lambda: "mps")
+    assert _resolve_ai_device(config) == "mps"
+
+
+def test_resolve_ai_device_prefers_override():
+    config = MatcherConfig(use_torch=True, ai_device="cuda:1")
+    assert _resolve_ai_device(config) == "cuda:1"
+
+
+def test_resolve_ai_device_falls_back_to_cpu(monkeypatch):
+    config = MatcherConfig(use_torch=True, ai_device=None)
+    monkeypatch.setattr("wcmbot.matcher._torch_available", lambda: False)
+    assert _resolve_ai_device(config) == "cpu"
+
+
+def test_find_piece_with_ai_matching_caches_matcher_instances(monkeypatch):
+    assert clear_ai_matcher_cache is not None
+
+    init_calls = []
+
+    class DummyMatcher:
+        def __init__(self, model_name="sift-lightglue", device="cpu"):
+            init_calls.append((model_name, device))
+
+        def estimate_grid_position(
+            self,
+            piece_rgb,
+            template_rgb,
+            piece_mask,
+            grid_cols,
+            grid_rows,
+            template_shape,
+        ):
+            return []
+
+    monkeypatch.setattr("wcmbot.ai_matcher.AIFeatureMatcher", DummyMatcher)
+    clear_ai_matcher_cache()
+
+    piece = np.zeros((8, 8, 3), dtype=np.uint8)
+    template = np.zeros((16, 16, 3), dtype=np.uint8)
+
+    find_piece_with_ai_matching(
+        piece,
+        template,
+        None,
+        grid_cols=36,
+        grid_rows=28,
+        template_shape=(16, 16),
+        model_name="sift-lightglue",
+        device="cpu",
+    )
+    find_piece_with_ai_matching(
+        piece,
+        template,
+        None,
+        grid_cols=36,
+        grid_rows=28,
+        template_shape=(16, 16),
+        model_name="sift-lightglue",
+        device="cpu",
+    )
+    find_piece_with_ai_matching(
+        piece,
+        template,
+        None,
+        grid_cols=36,
+        grid_rows=28,
+        template_shape=(16, 16),
+        model_name="loftr",
+        device="cpu",
+    )
+
+    assert init_calls == [("sift-lightglue", "cpu"), ("loftr", "cpu")]
+
+
+def _synthetic_piece_and_template():
+    piece = np.full((120, 120, 3), 255, dtype=np.uint8)
+    piece[30:90, 35:85] = (40, 60, 200)  # distinguishable foreground
+
+    template_rgb = np.full((240, 240, 3), 200, dtype=np.uint8)
+    template_bin = np.ones((240, 240), dtype=np.uint8)
+    return piece, template_rgb, template_bin
+
+
+def _fake_ai_match_result():
+    return [
+        {
+            "x": 120.0,
+            "y": 120.0,
+            "row": 14,
+            "col": 18,
+            "score": 0.9,
+            "scale": 1.0,
+            "rot": 0,
+            "num_inliers": 42,
+            "tl": (90, 90),
+            "br": (150, 150),
+            "center": (120.0, 120.0),
+        }
+    ]
+
+
+def test_ai_piece_strategy_full_masked_uses_full_image(monkeypatch):
+    captured = {}
+
+    def _fake_find_piece_with_ai_matching(
+        piece_rgb,
+        template_rgb,
+        piece_mask,
+        grid_cols,
+        grid_rows,
+        template_shape,
+        model_name="sift-lightglue",
+        device="cpu",
+    ):
+        captured["piece_rgb"] = piece_rgb.copy()
+        captured["piece_mask"] = piece_mask.copy()
+        return _fake_ai_match_result()
+
+    monkeypatch.setattr(
+        "wcmbot.ai_matcher.find_piece_with_ai_matching",
+        _fake_find_piece_with_ai_matching,
+    )
+
+    piece_bgr, template_rgb, template_bin = _synthetic_piece_and_template()
+    config = build_matcher_config(
+        overrides={
+            "use_ai_matching": True,
+            "ai_piece_strategy": "full_masked",
+            "mask_mode": "white_bg",
+        }
+    )
+
+    payload = _match_piece_bgr_against_template(
+        piece_bgr,
+        template_rgb,
+        template_bin,
+        config,
+        knobs_x=0,
+        knobs_y=0,
+        auto_align=False,
+        infer_knobs=False,
+    )
+
+    assert payload.matches
+    # Full strategy uses the padded full piece, not the cropped piece.
+    assert captured["piece_rgb"].shape[0] > piece_bgr.shape[0]
+    assert captured["piece_rgb"].shape[1] > piece_bgr.shape[1]
+    assert captured["piece_rgb"].shape[:2] == captured["piece_mask"].shape[:2]
+
+    # Masked strategy should paint non-piece pixels to white.
+    bg_pixels = captured["piece_mask"] <= 0
+    assert np.any(bg_pixels)
+    assert np.all(captured["piece_rgb"][bg_pixels] == 255)
+
+
+def test_ai_piece_strategy_crop_uses_cropped_piece(monkeypatch):
+    captured = {}
+
+    def _fake_find_piece_with_ai_matching(
+        piece_rgb,
+        template_rgb,
+        piece_mask,
+        grid_cols,
+        grid_rows,
+        template_shape,
+        model_name="sift-lightglue",
+        device="cpu",
+    ):
+        captured["piece_rgb"] = piece_rgb.copy()
+        captured["piece_mask"] = piece_mask.copy()
+        return _fake_ai_match_result()
+
+    monkeypatch.setattr(
+        "wcmbot.ai_matcher.find_piece_with_ai_matching",
+        _fake_find_piece_with_ai_matching,
+    )
+
+    piece_bgr, template_rgb, template_bin = _synthetic_piece_and_template()
+    config = build_matcher_config(
+        overrides={
+            "use_ai_matching": True,
+            "ai_piece_strategy": "crop",
+            "mask_mode": "white_bg",
+        }
+    )
+
+    payload = _match_piece_bgr_against_template(
+        piece_bgr,
+        template_rgb,
+        template_bin,
+        config,
+        knobs_x=0,
+        knobs_y=0,
+        auto_align=False,
+        infer_knobs=False,
+    )
+
+    assert payload.matches
+    # Crop strategy should be tighter than the padded source dimensions.
+    assert captured["piece_rgb"].shape[0] < piece_bgr.shape[0] + 20
+    assert captured["piece_rgb"].shape[1] < piece_bgr.shape[1] + 20
+    assert captured["piece_rgb"].shape[:2] == captured["piece_mask"].shape[:2]
 
 
 @pytest.mark.skipif(not AI_MATCHER_AVAILABLE, reason="vismatch not installed")
