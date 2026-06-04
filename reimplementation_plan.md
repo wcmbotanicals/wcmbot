@@ -403,6 +403,14 @@ Contracts above are fixed in Wave 0 so later waves run against stable interfaces
   rewrite `pyproject`/docs.
 - **Wave 4 — Verify & tune (orchestrator):** full harness + pytest + ruff; tune to meet/beat
   gate; Gradio smoke test.
+- **Wave 5 - Grand review:** comprehensive review of the entire codebase by multiple fresh pairs of
+  eyes (rotate the model for a different perspective, if feasible); focus on correctness, clarity,
+  maintainability, and adherence to the principles outlined here; fix any issues found; re-run the gate.
+- **Wave 6 — Post-mortem & polish:** review the plan vs what shipped; document any deviations,
+  surprises, or open risks; add a "Lessons learned" section reflecting on the process and how it
+  might be improved for next time; update the README to reflect the new architecture and any user-facing
+  changes, as well as FEATURES.md, agent instructions, doc strings, etc; polish the codebase based on the 
+  grand review findings.
 
 ## Migration step (Wave 0 detail)
 
