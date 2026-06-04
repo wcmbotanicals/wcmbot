@@ -16,6 +16,7 @@ from .pipeline import (
 from .templates import (
     TemplateRegistry,
     TemplateSpec,
+    config_for_spec,
     load_template_registry,
 )
 
@@ -34,5 +35,6 @@ __all__ = [
     "render_primary_views",
     "TemplateRegistry",
     "TemplateSpec",
+    "config_for_spec",
     "load_template_registry",
 ]

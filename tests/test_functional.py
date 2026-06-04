@@ -13,12 +13,8 @@ during Waves 0–1 and these assertions turn live automatically once implemented
 from __future__ import annotations
 
 import os
-import tempfile
 
-import cv2
-import numpy as np
 import pytest
-from PIL import Image
 
 from eval.harness import (
     REGISTRY,
@@ -29,7 +25,8 @@ from eval.harness import (
     set_match_count,
 )
 from wcmbot import find_piece_in_template
-from wcmbot.multipiece import find_multipiece_regions
+from wcmbot.imaging import load_bgr
+from wcmbot.multipiece import iter_multipiece_payloads
 
 SINGLES = load_singles()
 MULTIPIECE = load_multipiece_expected()
@@ -77,48 +74,23 @@ def test_multipiece_set_match(grid_fn: str):
     cfg = config_for(MULTIPIECE["template_id"])
     tmpl = os.fspath(spec.template_path)
     grid_path = os.path.join(os.fspath(spec.piece_dirs[0]), grid_fn)
-    grid_img = Image.open(grid_path).convert("RGB")
-    grid_bgr = cv2.cvtColor(np.array(grid_img), cv2.COLOR_RGB2BGR)
+    grid_bgr = load_bgr(grid_path)
 
+    # Crop+solve is owned by iter_multipiece_payloads; the test only consumes it.
+    placed: list[tuple[int, int]] = []
     try:
-        regions, _ = find_multipiece_regions(grid_bgr, cfg)
+        for _idx, payload in iter_multipiece_payloads(
+            grid_bgr, tmpl, cfg, template_rotation=spec.default_rotation
+        ):
+            assert payload.matches, "no match returned for a region"
+            top = payload.matches[0]
+            placed.append((top.row, top.col))
     except NotImplementedError as exc:
         _xfail_if_unimplemented(exc)
 
-    assert len(regions) == info["expected_count"], (
-        f"expected {info['expected_count']} pieces, detected {len(regions)}"
+    assert len(placed) == info["expected_count"], (
+        f"expected {info['expected_count']} pieces, solved {len(placed)}"
     )
-
-    placed: list[tuple[int, int]] = []
-    for region in regions:
-        x, y, w, h = region.bbox
-        pad = max(4, int(min(w, h) * 0.06))
-        x0, y0 = max(0, x - pad), max(0, y - pad)
-        x1 = min(grid_bgr.shape[1], x + w + pad)
-        y1 = min(grid_bgr.shape[0], y + h + pad)
-        crop = grid_img.crop((x0, y0, x1, y1))
-        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
-            crop.save(tf.name)
-            cpath = tf.name
-        try:
-            payload = find_piece_in_template(
-                piece_image_path=cpath,
-                template_image_path=tmpl,
-                knobs_x=None,
-                knobs_y=None,
-                infer_knobs=True,
-                auto_align=True,
-                template_rotation=spec.default_rotation,
-                matcher_config=cfg,
-            )
-        except NotImplementedError as exc:
-            _xfail_if_unimplemented(exc)
-        finally:
-            os.unlink(cpath)
-        assert payload.matches, "no match returned for a region"
-        top = payload.matches[0]
-        placed.append((top.row, top.col))
-
     expected = [tuple(v) for v in info["expected_cells"].values()]
     correct = set_match_count(placed, expected)
     assert correct >= info["minimum_correct"], (

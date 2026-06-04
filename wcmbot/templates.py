@@ -11,6 +11,8 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .config import MatcherConfig, build_matcher_config
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 TEMPLATE_CONFIG_PATH = BASE_DIR / "media" / "templates" / "templates.json"
 
@@ -86,3 +88,20 @@ def load_template_registry(
         default_id = templates_data[0]["id"]
 
     return TemplateRegistry(templates=templates, default_template_id=default_id)
+
+
+def config_for_spec(spec: TemplateSpec) -> MatcherConfig:
+    """Build the ``MatcherConfig`` for a template spec (grid + border crop +
+    per-template overrides). The single registry->config builder — the app, the
+    eval harness, and the gate tests all call this instead of re-spelling the
+    ``{rows, cols, crop_x, crop_y, **overrides}`` merge.
+    """
+    return build_matcher_config(
+        {
+            "rows": spec.rows,
+            "cols": spec.cols,
+            "crop_x": spec.crop_x,
+            "crop_y": spec.crop_y,
+            **spec.matcher_overrides,
+        }
+    )

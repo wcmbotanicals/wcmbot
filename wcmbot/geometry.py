@@ -2,10 +2,12 @@
 
 **Wave-0 contract (Wave-1 agent B fills the bodies).**
 
-Maps the known ``cols×rows`` grid onto the (cropped) template: cell centres
-honouring the ``crop_x``/``crop_y`` border offsets and the template's
-**non-uniform aspect** (cell width != cell height in general). Also exposes the
-core-side -> scale relation the normalizer uses (one core side ≈ one grid cell).
+Maps the known ``cols×rows`` grid onto the template. The non-puzzle border is
+stripped **upstream** by ``imaging.crop_border`` (see ``config.crop_x``/``crop_y``),
+so this registers the grid over the full given (already-cropped) extent — origin
+normally ``(0, 0)`` — honouring the template's **non-uniform aspect** (cell width
+!= cell height in general). Also exposes the core-side -> scale relation the
+normalizer uses (one core side ≈ one grid cell). ``crop_*`` is NOT consumed here.
 
 No grandfathered constants: any tolerance/weight is re-derived or harness-chosen.
 """
@@ -27,7 +29,7 @@ class GridRegistration:
     rows: int
     cell_w: float  # px per column (template interior width / cols)
     cell_h: float  # px per row (template interior height / rows)
-    origin_x: float  # interior top-left x (crop offset) in template px
+    origin_x: float  # grid origin x in (cropped) template px — normally 0
     origin_y: float
 
     def cell_center(self, row: int, col: int) -> tuple[float, float]:
@@ -46,10 +48,12 @@ class GridRegistration:
 def register_grid(
     template_shape: tuple[int, int], cfg: MatcherConfig
 ) -> GridRegistration:
-    """Build the grid registration for a template of shape (H, W).
+    """Build the grid registration for a (already border-cropped) template of
+    shape (H, W).
 
-    TODO(Wave 1 B): derive interior origin from ``cfg.crop_x``/``crop_y`` and
-    ``cell_w``/``cell_h`` from the interior extent / (cols, rows).
+    TODO(Wave 1 B): ``cell_w``/``cell_h`` from the extent / (cols, rows), origin
+    ``(0, 0)``. ``cfg.crop_x``/``crop_y`` are consumed upstream by
+    ``imaging.crop_border``, not here.
     """
     raise NotImplementedError("Wave 1 B: register_grid")
 

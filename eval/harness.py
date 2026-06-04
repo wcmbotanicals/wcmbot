@@ -27,19 +27,15 @@ import csv
 import json
 import os
 import sys
-import tempfile
 import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-import cv2
-import numpy as np
-from PIL import Image
-
-from wcmbot import build_matcher_config, find_piece_in_template
-from wcmbot.multipiece import find_multipiece_regions
-from wcmbot.templates import load_template_registry
+from wcmbot import MatcherConfig, find_piece_in_template
+from wcmbot.imaging import load_bgr
+from wcmbot.multipiece import iter_multipiece_payloads
+from wcmbot.templates import config_for_spec, load_template_registry
 
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
@@ -97,17 +93,8 @@ def load_multipiece_expected() -> dict:
     return json.loads((DATA / "multipiece_expected.json").read_text())
 
 
-def config_for(template_id: str):
-    spec = REGISTRY.get(template_id)
-    return build_matcher_config(
-        {
-            "rows": spec.rows,
-            "cols": spec.cols,
-            "crop_x": spec.crop_x,
-            "crop_y": spec.crop_y,
-            **spec.matcher_overrides,
-        }
-    )
+def config_for(template_id: str) -> MatcherConfig:
+    return config_for_spec(REGISTRY.get(template_id))
 
 
 def set_match_count(
@@ -222,47 +209,32 @@ def run_multipiece() -> list[GridResult]:
         t = time.time()
         try:
             grid_path = os.path.join(os.fspath(spec.piece_dirs[0]), grid_fn)
-            grid_img = Image.open(grid_path).convert("RGB")
-            grid_bgr = cv2.cvtColor(np.array(grid_img), cv2.COLOR_RGB2BGR)
-            regions, _ = find_multipiece_regions(grid_bgr, cfg)
+            grid_bgr = load_bgr(grid_path)
 
             placed: list[tuple[int, int]] = []
             knob_correct = 0
-            for idx, region in enumerate(regions, start=1):
-                x, y, w, h = region.bbox
-                pad = max(4, int(min(w, h) * 0.06))
-                x0, y0 = max(0, x - pad), max(0, y - pad)
-                x1 = min(grid_bgr.shape[1], x + w + pad)
-                y1 = min(grid_bgr.shape[0], y + h + pad)
-                crop = grid_img.crop((x0, y0, x1, y1))
-                with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
-                    crop.save(tf.name)
-                    cpath = tf.name
-                try:
-                    payload = find_piece_in_template(
-                        piece_image_path=cpath,
-                        template_image_path=tmpl,
-                        knobs_x=None,
-                        knobs_y=None,
-                        infer_knobs=True,
-                        auto_align=True,
-                        template_rotation=spec.default_rotation,
-                        matcher_config=cfg,
-                    )
-                finally:
-                    os.unlink(cpath)
+            detected = 0
+            # Multipiece crop+solve is owned by iter_multipiece_payloads; the
+            # harness only consumes payloads and scores the set-match.
+            for idx, payload in iter_multipiece_payloads(
+                grid_bgr, tmpl, cfg, template_rotation=spec.default_rotation
+            ):
+                detected += 1
                 top = payload.matches[0]
                 placed.append((top.row, top.col))
-                if info.get("check_knobs") and idx in expected_knobs:
-                    if (payload.knobs_x, payload.knobs_y) == expected_knobs[idx]:
-                        knob_correct += 1
+                if (
+                    info.get("check_knobs")
+                    and idx in expected_knobs
+                    and (payload.knobs_x, payload.knobs_y) == expected_knobs[idx]
+                ):
+                    knob_correct += 1
 
             correct = set_match_count(placed, list(expected_cells.values()))
             dt = time.time() - t
             status = (
                 "ok"
                 if (
-                    len(regions) == info["expected_count"]
+                    detected == info["expected_count"]
                     and correct >= info["minimum_correct"]
                 )
                 else "wrong"
@@ -271,7 +243,7 @@ def run_multipiece() -> list[GridResult]:
                 GridResult(
                     grid=grid_fn,
                     status=status,
-                    detected=len(regions),
+                    detected=detected,
                     expected_count=info["expected_count"],
                     correct=correct,
                     minimum=info["minimum_correct"],

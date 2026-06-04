@@ -103,3 +103,25 @@ def resize(
         cur_h, cur_w = img.shape[:2]
         interpolation = cv2.INTER_AREA if (w < cur_w or h < cur_h) else cv2.INTER_LINEAR
     return cv2.resize(img, (w, h), interpolation=interpolation)
+
+
+def crop_border(img: np.ndarray, crop_x: int, crop_y: int) -> np.ndarray:
+    """Symmetric border crop: drop ``crop_x`` px from the left & right and
+    ``crop_y`` px from the top & bottom.
+
+    Used to strip a template's non-puzzle margin **once at load** so the puzzle
+    grid tiles the cropped image exactly. Because the whole pipeline then runs on
+    the cropped array, the correlation field, stored RGB, and overlays all see
+    only the puzzle — the crop does not need to thread downstream as a parameter.
+    """
+    crop_x, crop_y = int(crop_x), int(crop_y)
+    if crop_x < 0 or crop_y < 0:
+        raise ValueError("crop_x and crop_y must be non-negative")
+    if crop_x == 0 and crop_y == 0:
+        return img
+    h, w = img.shape[:2]
+    if crop_x * 2 >= w or crop_y * 2 >= h:
+        raise ValueError(
+            f"Border crop too large for {w}x{h}: crop_x={crop_x} crop_y={crop_y}"
+        )
+    return img[crop_y : h - crop_y, crop_x : w - crop_x]

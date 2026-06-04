@@ -10,9 +10,13 @@ Wave-2 bake-off (``grid_center_weight``, ``scale_window``, ``tilt_*``…). The
 harness re-derives or chooses the final values; nothing is sacred except the
 ground-truth positions.
 
-``crop_x``/``crop_y`` are retained, but their meaning is narrowed to **grid
-registration offsets** (the template's border inset, consumed by ``geometry.py``)
-— not the legacy template-border-crop preprocessing.
+``crop_x``/``crop_y`` are a **symmetric template-border crop** (px per side): the
+grass template carries a thin non-puzzle frame, so ``imaging.crop_border`` strips
+it **once at template load** (in ``pipeline``), before the correlation field, the
+stored RGB, and grid registration are built. The crop is baked into the cropped
+template that flows downstream — it does **not** thread through the pipeline as a
+parameter, and ``geometry`` registers the grid on the already-cropped image
+(origin 0). Faithful to the legacy preprocessing; ``sample_puzzle`` uses ``0/0``.
 """
 
 from __future__ import annotations

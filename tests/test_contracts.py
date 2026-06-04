@@ -13,11 +13,12 @@ from wcmbot import (
     MatcherConfig,
     SegmentationConfig,
     build_matcher_config,
+    config_for_spec,
     format_match_summary,
     load_template_registry,
 )
 from wcmbot.config import COLS, ROWS
-from wcmbot.imaging import rotate_expand, rotate_quadrant, to_bgr
+from wcmbot.imaging import crop_border, rotate_expand, rotate_quadrant, to_bgr
 from wcmbot.payload import Match, MatchPayload
 
 
@@ -66,10 +67,16 @@ def test_registry_loads_both_templates():
     grass = reg.get("grass_puzzle")
     assert (grass.rows, grass.cols) == (28, 36)
     assert (grass.crop_x, grass.crop_y) == (5, 7)
-    # overrides must be valid against the slimmed config schema
-    build_matcher_config(
-        {"rows": grass.rows, "cols": grass.cols, **grass.matcher_overrides}
-    )
+
+
+def test_config_for_spec_merges_grid_crop_and_overrides():
+    # The single registry->config builder, used by app + harness + gate tests.
+    grass = load_template_registry().get("grass_puzzle")
+    cfg = config_for_spec(grass)
+    assert (cfg.rows, cfg.cols) == (grass.rows, grass.cols)
+    assert (cfg.crop_x, cfg.crop_y) == (grass.crop_x, grass.crop_y)
+    # grass's matcher_overrides remap to the slimmed seg_ schema
+    assert cfg.segmentation.mode == "hsv"
 
 
 # --- imaging --------------------------------------------------------------- #
@@ -96,6 +103,18 @@ def test_to_bgr_channels():
     assert to_bgr(np.zeros((4, 4), np.uint8)).shape == (4, 4, 3)
     assert to_bgr(np.zeros((4, 4, 4), np.uint8)).shape == (4, 4, 3)
     assert to_bgr(np.zeros((4, 4, 3), np.uint8)).shape == (4, 4, 3)
+
+
+def test_crop_border_symmetric():
+    img = np.zeros((100, 120, 3), dtype=np.uint8)
+    out = crop_border(img, 5, 7)  # px per side
+    assert out.shape[:2] == (100 - 2 * 7, 120 - 2 * 5)  # (h-2cy, w-2cx)
+    # no-op for 0/0 (sample_puzzle), and rejects oversized / negative crops
+    assert crop_border(img, 0, 0).shape == img.shape
+    with pytest.raises(ValueError):
+        crop_border(img, 60, 0)
+    with pytest.raises(ValueError):
+        crop_border(img, -1, 0)
 
 
 # --- payload --------------------------------------------------------------- #
