@@ -331,3 +331,89 @@ Contracts above are fixed in Wave 0 so later waves run in parallel against stabl
   The gate is the safety net: nothing ships until the harness confirms 20/20 + multipiece +
   no score regression. If it can't clear the gate, we stop and revisit the approach with data
   before shipping — we do not bolt on the old heuristic.
+
+---
+
+## STATUS LOG
+
+### Wave 0 — DONE (branch `rebuild`, pushed to `origin/rebuild`)
+
+Implemented and verified (ruff clean; `pytest` = 13 passed, 22 xfailed; harness runs
+end-to-end against stubs):
+
+- **Branch + migration:** `rebuild` cut from `copilot/add-ai-matching-method`; legacy code
+  `git mv`'d into `old/` (history preserved): `app.py`, `wcmbot/`, `tests/`, `examples/`,
+  `export_template_grid.py`. Untracked scratch (`_will/`, `local/`) moved too. `old/` is
+  reference-only (its imports are intentionally broken; not run, ruff-excluded).
+- **New package contracts (frozen for parallel waves):** `payload.py` (typed `Match` /
+  `MatchPayload` — no more `list[dict]`), `config.py` (slimmed `MatcherConfig` +
+  `SegmentationConfig`; legacy soup dropped; unknown keys raise), `templates.py`, `imaging.py`,
+  plus Protocol stubs: `segmentation.py`, `geometry.py`, `normalize.py` (+ `PieceNorm`),
+  `viz.py`, `multipiece.py` (typed `MultipieceRegion`), `matching/{representation,backend,search}`,
+  `pipeline.py` (stable public API: `find_piece_in_template[_bgr]`, `render_primary_views`).
+- **Gate built first:** `eval/harness.py` runs all 20 singles + 2 multipiece grids; reports
+  exact accuracy, set-match, knob accuracy, confidence margin, runtime. `tests/test_contracts.py`
+  (13 live tests pin the Wave-0 interfaces) + `tests/test_functional.py` (the gate, xfails until
+  Wave 2 wires the pipeline).
+- **Attribution:** README Acknowledgments added (Zolver MIT, ralbertazzi write-up); Zolver MIT
+  notice to be retained in `normalize.py` header when Method Z is adapted (Wave 1 E).
+
+### Wave-0 deviations & amendments to the plan (read before Wave 1/2)
+
+1. **Frozen baseline did NOT exist (plan assumed it did).** `tmp/matching_score_table.csv` and
+   `tmp/correct_positions.txt` were never in the repo. The baseline was **regenerated from the
+   legacy matcher before migration** and frozen at `eval/baseline.csv` (20/20 singles exact;
+   `many_pieces` 24/25, `difficult_multipiece` 24/28 by set-match). Ground-truth tables ported to
+   `eval/data/{singles.csv,multipiece_expected.json}` as data. ⇒ *Plan wording "port
+   tmp/matching_score_table.csv" is obsolete; the file is generated, not ported.*
+
+2. **Score no-regression semantics fixed (user concern i).** Absolute top-1 score is
+   representation- AND pipeline-specific, so "new.score vs legacy.score" is apples-to-oranges
+   once the bake-off swaps B0→B1/B2 or changes grid scoring — it would manufacture phantom
+   regressions and mask real ones. **New gate design:** the *hard* gate is correctness
+   (exact singles + set-match multipiece + knob accuracy) — semantics-free. Absolute score vs
+   `baseline.csv` is demoted to a **B0 reproduction anchor**, enforced *only when
+   `cfg.representation == "binary"`*. The durable, representation-invariant confidence signal is
+   the **top1-top2 margin**, reported per piece. ⇒ *Supersedes the plan's flat "no score
+   regression vs baseline beyond epsilon"; the Wave-2 bake-off must compare combos on
+   correctness + knobs + margin + jitter-resilience, NOT absolute score.*
+
+3. **`MatcherConfig.crop_x/crop_y` retained but re-scoped.** The plan says "drop `crop_*`", but
+   the public API (`find_piece_in_template`) has no other channel to pass per-template grid
+   offsets. They're kept as **grid-registration offsets** consumed by `geometry.register_grid`
+   (NOT the legacy template-border-crop preprocessing). `templates.json` grass overrides were
+   remapped to the slimmed schema (`seg_mode`/`seg_hsv_ranges`); all other legacy overrides
+   dropped.
+
+4. **`MatchEngine.search` signature note for Wave 2.** `pipeline` must build the
+   `GridRegistration` (via `geometry.register_grid(template_shape, cfg)`) and pass it into the
+   engine, since the engine needs grid geometry for D-axis scoring. (Current `ClassicalEngine`
+   takes `grid` in its constructor — fine.)
+
+5. **`PieceNorm.scale` vs measured size (Wave 1 E / Wave 2 friction — DECIDE EARLY).**
+   `normalize(piece_bgr, mask, cfg)` has no `GridRegistration`, so it cannot compute the absolute
+   piece→template scale factor (that needs the template cell size). Recommendation: have
+   `normalize` populate a measured **`core_side_px`** on `PieceNorm` and let Wave-2 search convert
+   it via `geometry.core_side_to_scale(reg)`; keep `PieceNorm.scale` as a placeholder/relative
+   estimate. `PieceNorm` lives in `normalize.py`, so adding `core_side_px` is non-breaking.
+
+6. **Functional test is xfail-until-implemented**, not skipped — assertions go live automatically
+   when Wave 2 lands. Legacy mask-helper unit tests (`_fill_mask_holes`, `_mask_by_gradient`, …)
+   were NOT ported — they tested legacy internals that no longer exist.
+
+### Pending before Wave 1 (user-requested)
+
+- **(ii) Inertia review — NOT YET DONE.** User asked for a *review subagent* to audit the new
+  scaffold + contracts for places where legacy patterns were reused "out of inertia" when a
+  better modern alternative exists. **Run this as the FIRST step of the next session** (read-only
+  review of `wcmbot/` contracts + `eval/harness.py` + the port-vs-rewrite choices), fold its
+  findings into the contracts, *then* launch the Wave-1 parallel agents (A segmentation,
+  B geometry, C viz, D multipiece, E normalize). One self-flagged candidate already: the
+  `config.build_matcher_config` "segmentation accepts dict OR SegmentationConfig" dual path is
+  mild hedging — consider collapsing to one form.
+
+- **Wave 1 dependency reality:** the five modules are not fully independent — E (normalize)
+  consumes A (`segmentation.mask_boundary`) and B (`geometry.core_side_to_scale`); D (multipiece)
+  consumes A. Mitigation for parallelism: agents code against the **published contracts** and
+  unit-test in isolation with synthetic fixtures (E: synthetic masks with known tab/hole counts;
+  D: synthetic multi-blob masks). Real cross-module data flow is wired at Wave-2 integration.

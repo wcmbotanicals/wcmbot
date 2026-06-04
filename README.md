@@ -335,4 +335,22 @@ See LICENSE file for details.
 - OpenCV for computer vision capabilities
 - Gradio for the interactive interface
 - HuggingFace for deployment platform
-- [vismatch](https://github.com/gmberton/vismatch) by Gabriele Berton et al. for providing access to state-of-the-art feature matching models
+
+### Piece-normalization techniques
+
+The piece-normalization front-end (`wcmbot/normalize.py`) borrows ideas from two
+open jigsaw-puzzle solvers. We match each piece **to a known template** rather
+than assembling edge-to-edge, so we adopt only their piece-normalization
+front-ends (clean mask-derived boundary → corners → per-side flat/tab/hole),
+not their assembly cores.
+
+- **[Zolver](https://github.com/Kawaboongawa/Zolver)** (MIT License) — the
+  turning-angle (curvature) corner signature in
+  `Img/filters.py::my_find_corner_signature`. Where this code is adapted, the
+  Zolver MIT copyright notice is retained in the header of `wcmbot/normalize.py`
+  (MIT is compatible with this project's GPL-3.0 license).
+- **[ralbertazzi/jigsaw-puzzle-solver](https://github.com/ralbertazzi/jigsaw-puzzle-solver)**
+  and its [write-up](https://medium.com/data-science/solving-jigsaw-puzzles-with-python-and-opencv-d775ba730660)
+  — the Harris-corner + best-fitting-rectangle approach and the
+  erosion-difference edge map. That repository has no license, so this is a
+  clean-room reimplementation from the public write-up; no code is copied.
