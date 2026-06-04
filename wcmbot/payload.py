@@ -9,19 +9,22 @@ the 127-element callback tuples.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
 
 import numpy as np
 
 
-@dataclass
+@dataclass(slots=True)
 class Match:
     """A single placement candidate for a piece within the template.
 
-    Superset of the legacy match dict. ``row``/``col`` are **1-indexed** grid
-    cells. ``rot`` is the cardinal rotation in degrees (0/90/180/270) applied to
-    the piece to align it with the template. ``tl``/``br`` are the piece
-    bounding box in template pixel coords; ``center`` is its centroid.
+    ``row``/``col`` are **1-indexed** grid cells. ``rot`` is the cardinal
+    rotation in degrees (0/90/180/270) applied to the piece to align it with the
+    template. ``tl``/``br`` are the piece bounding box in template pixel coords;
+    ``center`` is its centroid.
+
+    Note: tab counts are a per-*piece* property, not per-placement, so they live
+    on :class:`MatchPayload` (``knobs_x``/``knobs_y``), not here — every
+    candidate for a given piece shares the same knobs.
     """
 
     score: float
@@ -29,17 +32,15 @@ class Match:
     grid_score: float
     rot: int
     scale: float
-    knobs_x: Optional[int]
-    knobs_y: Optional[int]
-    tl: Tuple[int, int]
-    br: Tuple[int, int]
-    center: Tuple[float, float]
+    tl: tuple[int, int]
+    br: tuple[int, int]
+    center: tuple[float, float]
     row: int
     col: int
-    contours: List[np.ndarray] = field(default_factory=list)
+    contours: list[np.ndarray] = field(default_factory=list)
 
 
-@dataclass
+@dataclass(slots=True)
 class MatchPayload:
     """Everything the UI/diagnostics need to render a solve.
 
@@ -53,11 +54,11 @@ class MatchPayload:
     piece_rgb: np.ndarray
     piece_mask: np.ndarray
     piece_field: np.ndarray
-    matches: List[Match]
-    template_shape: Tuple[int, int]
+    matches: list[Match]
+    template_shape: tuple[int, int]
     auto_align_deg: float = 0.0
-    knobs_x: Optional[int] = None
-    knobs_y: Optional[int] = None
+    knobs_x: int | None = None
+    knobs_y: int | None = None
     knobs_inferred: bool = False
 
 

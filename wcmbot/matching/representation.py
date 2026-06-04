@@ -11,7 +11,7 @@ masked NCC.
 
 from __future__ import annotations
 
-from typing import Protocol, Tuple, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 
@@ -22,7 +22,7 @@ class Representation(Protocol):
 
     def piece_pattern(
         self, piece_rgb: np.ndarray, piece_mask: np.ndarray
-    ) -> Tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Return (pattern, mask) ready for the correlation backend."""
         ...
 
@@ -35,7 +35,7 @@ class BinaryRepresentation:
 
     def piece_pattern(
         self, piece_rgb: np.ndarray, piece_mask: np.ndarray
-    ) -> Tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray]:
         raise NotImplementedError("Wave 2: BinaryRepresentation.piece_pattern")
 
 
@@ -47,7 +47,7 @@ class GrayCCoeffRepresentation:
 
     def piece_pattern(
         self, piece_rgb: np.ndarray, piece_mask: np.ndarray
-    ) -> Tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray]:
         raise NotImplementedError("Wave 2: GrayCCoeffRepresentation.piece_pattern")
 
 
@@ -59,7 +59,7 @@ class EdgeRepresentation:
 
     def piece_pattern(
         self, piece_rgb: np.ndarray, piece_mask: np.ndarray
-    ) -> Tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray]:
         raise NotImplementedError("Wave 2: EdgeRepresentation.piece_pattern")
 
 

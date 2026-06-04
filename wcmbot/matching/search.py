@@ -17,8 +17,6 @@ for D1–D4 in the harness.
 
 from __future__ import annotations
 
-from typing import List
-
 import numpy as np
 
 from ..config import MatcherConfig
@@ -51,5 +49,5 @@ class ClassicalEngine:
         piece_mask: np.ndarray,
         norm: PieceNorm,
         cfg: MatcherConfig,
-    ) -> List[Match]:
+    ) -> list[Match]:
         raise NotImplementedError("Wave 2: ClassicalEngine.search")

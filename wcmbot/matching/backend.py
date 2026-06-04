@@ -8,7 +8,7 @@ the reference (HF CPU). Torch is an optional GPU accelerator that must be
 
 from __future__ import annotations
 
-from typing import Optional, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 
@@ -16,7 +16,7 @@ import numpy as np
 @runtime_checkable
 class CorrelationBackend(Protocol):
     def match(
-        self, field: np.ndarray, pattern: np.ndarray, mask: Optional[np.ndarray]
+        self, field: np.ndarray, pattern: np.ndarray, mask: np.ndarray | None
     ) -> np.ndarray:
         """Return an NCC-style score map (float32)."""
         ...
@@ -27,7 +27,7 @@ class OpenCVBackend:
     TODO(Wave 2)."""
 
     def match(
-        self, field: np.ndarray, pattern: np.ndarray, mask: Optional[np.ndarray]
+        self, field: np.ndarray, pattern: np.ndarray, mask: np.ndarray | None
     ) -> np.ndarray:
         raise NotImplementedError("Wave 2: OpenCVBackend.match")
 
@@ -36,16 +36,16 @@ class TorchBackend:
     """Optional GPU backend (conv-based NCC). Lazy torch import; parity with
     OpenCV is a Wave-2 gate. TODO(Wave 2)."""
 
-    def __init__(self, device: Optional[str] = None) -> None:
+    def __init__(self, device: str | None = None) -> None:
         self.device = device
 
     def match(
-        self, field: np.ndarray, pattern: np.ndarray, mask: Optional[np.ndarray]
+        self, field: np.ndarray, pattern: np.ndarray, mask: np.ndarray | None
     ) -> np.ndarray:
         raise NotImplementedError("Wave 2: TorchBackend.match")
 
 
-def get_backend(name: str, device: Optional[str] = None) -> CorrelationBackend:
+def get_backend(name: str, device: str | None = None) -> CorrelationBackend:
     if name == "opencv":
         return OpenCVBackend()
     if name == "torch":

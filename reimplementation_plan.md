@@ -20,18 +20,31 @@ regressing the proven results**.
 
 ## Non-negotiable gate (ground truth — frozen, never altered)
 
-The existing functional tests define correctness. The rebuild must meet or beat them:
+The existing functional tests define correctness. The rebuild must meet or beat them.
+The **hard gate is correctness — semantics-free** (ground-truth positions never change):
 
 - **Single pieces (20 cases):** exact match on `(knobs_x, knobs_y, rot, row, col)` for
   all 14 `sample_puzzle` + 6 `grass_puzzle` pieces. Cases are the `BASE_CASES` /
-  `GRASS_CASES` tables in `tests/test_matcher_functional.py` (lines 46–72).
+  `GRASS_CASES` tables in `tests/test_matcher_functional.py` (lines 46–72), ported to
+  `eval/data/singles.csv`.
 - **Multipiece (2 grids):** `many_pieces.jpg` (25) and `difficult_multipiece.jpg` (28) each
   ≥ 24 correct, scored by **1:1 set-match** of placed cells to the (unchanged, frozen) expected
-  cell sets — detection order is no longer a correctness lever. Expected cells at lines 74–132.
+  cell sets — detection order is no longer a correctness lever. Expected cells ported to
+  `eval/data/multipiece_expected.json`.
 - **Knob inference:** floor ≥ 12/25 (current), evaluated on the matched pairs. **Goal: push
   toward ≥ 20/25 (~80%)** — the user-flagged weak point.
-- **Score no-regression:** per-piece weighted score must not drop below the frozen
-  baseline (`tmp/matching_score_table.csv`) beyond a small epsilon.
+
+Absolute score is **not** part of the hard gate. Top-1 score magnitude is representation- and
+pipeline-specific, so "new.score vs legacy.score" is apples-to-oranges once the bake-off swaps
+representations or grid scoring — comparing them would manufacture phantom regressions and mask
+real ones. Instead:
+
+- **B0 reproduction anchor:** absolute per-piece score vs the frozen `eval/baseline.csv` is
+  enforced **only when `cfg.representation == "binary"`** (the faithful-reproduction check); for
+  other representations it is reported for context only.
+- **Durable confidence signal:** the **top1-top2 margin** is representation-invariant and is
+  reported per piece — a correct placement that wins by a healthy margin is robust regardless of
+  absolute scale.
 
 Priority: **accuracy-first; speed reasonable** (not a hard gate, but report it).
 
@@ -55,12 +68,12 @@ New package `wcmbot/` (old code moved to `old/` for reference — see Migration)
 ```
 wcmbot/
   __init__.py        # public API re-exports + version
-  config.py          # MatcherConfig (slimmed), defaults, build_matcher_config(), CLI/registry merge
+  config.py          # MatcherConfig (slimmed, frozen+slots), Literal enums, build_matcher_config(), CLI/registry merge
   payload.py         # typed Match + MatchPayload dataclasses; format_match_summary()
   templates.py       # TemplateSpec, TemplateRegistry, load_template_registry() (registry abstracted)
   imaging.py         # low-level: load/convert (BGR/RGB), pad, rotate-with-expand, resize helpers
   segmentation.py    # Segmenter protocol; ClassicalSegmenter (HSV/threshold/auto); optional RembgSegmenter
-  geometry.py        # grid registration (cell centres w/ crop offsets, non-uniform aspect), px<->cell, knob->scale
+  geometry.py        # grid registration (cell centres w/ crop offsets, non-uniform aspect), px<->cell, core_side->scale
   normalize.py       # piece-normalization front-end (bake-off Method Z=Zolver turning-angle [MIT,
                      #   front-runner] vs Method R=Harris+best-rect [reimpl]): mask-derived clean
                      #   boundary -> 4 core corners -> deskew + scale + orientation + per-side
@@ -83,37 +96,52 @@ wcmbot/
   cli/
     export_grid.py   # export_template_grid CLI
 eval/
-  harness.py         # runs all ground-truth cases -> accuracy, knob acc, scores, runtime; diff vs baseline
-  baseline.csv       # frozen copy of tmp/matching_score_table.csv (the no-regression reference)
-  data/              # correct_positions for multipiece (from tmp/correct_positions.txt)
+  harness.py         # runs all ground-truth cases -> accuracy, knob acc, top1-top2 margin, runtime; B0 score anchor vs baseline
+  baseline.csv       # legacy scores frozen pre-migration (the B0 reproduction anchor)
+  data/              # ground truth as data: singles.csv + multipiece_expected.json (+ multipiece baseline)
 tests/
-  test_functional.py # ported ground-truth assertions (the gate) against new API
-  test_<module>.py   # focused unit tests per module
+  test_functional.py # ported ground-truth assertions (the gate) against new API; xfail until Wave 2 wires the pipeline
+  test_contracts.py  # live unit tests pinning the Wave-0 interfaces (config/templates/imaging/payload)
+  test_<module>.py   # focused unit tests per module (added by later waves)
 ```
 
-### Key contracts (fix these first → enables parallel work)
+### Key contracts (fixed — later waves build against these)
 
-- **`Match`** (per candidate): `score, score_raw, grid_score, rot, scale, knobs_x, knobs_y,
-  tl, br, center, row, col, contours`. (Superset of current match dict; `row/col` 1-indexed.)
+- **`Match`** (per candidate): `score, score_raw, grid_score, rot, scale, tl, br, center,
+  row, col, contours`. (`row/col` 1-indexed.) Tab counts are a per-*piece* property, not
+  per-placement — every candidate for a piece shares the same knobs — so they live on
+  `MatchPayload`, **not** on `Match`.
 - **`MatchPayload`**: `template_rgb, template_field, piece_rgb, piece_mask, piece_field,
   matches: list[Match], template_shape, auto_align_deg, knobs_x, knobs_y, knobs_inferred`.
-  (Replaces `template_bin`/`piece_bin` with the generic `*_field` chosen by the engine.)
-- **`MatcherConfig`** (slimmed ~15 fields): grid `(cols, rows)`, `scale_window`,
-  `rotations`, `tilt_search` (degrees+step), `top_match_count`, `grid_center_weight`,
-  `engine`/`representation`/`backend` (`opencv`|`torch`), `segmentation` (mode + hsv ranges +
-  kernel/iters), `infer_knobs`. **Dropped:** `crop_*`, `resize_rethreshold`,
-  `template_cluster*`, `mask_shape_refine`, all `ai_*`, `low_score_*`, `preserve_edges_coarse`,
-  env-var plumbing. Coarse-to-fine becomes an internal search detail, not config soup.
-- **`Segmenter`**: `mask(image_bgr, cfg) -> uint8 mask {0,1}`.
-- **`PieceNormalizer`**: `normalize(piece_bgr, mask, cfg) -> PieceNorm{ deskew_deg, scale, knobs_x,
-  knobs_y, core_corners, side_profiles, confidence }`. The single committed front-end: clean
-  mask → mask-derived closed boundary contour → core corners → deskew/scale/orientation +
-  per-side tab/hole/flat. `confidence` is for **diagnostics/validation only, never a runtime
-  fallback switch** (see "No fallbacks" principle).
-- **`Representation`**: `template_field(rgb) -> ndarray`, `piece_pattern(rgb, mask) -> ndarray`.
+  (Replaces `template_bin`/`piece_bin` with the generic `*_field` chosen by the engine. Viz/
+  diagnostics consume `piece_rgb`/`piece_mask` for overlays and treat `*_field` as opaque, so a
+  representation swap doesn't break the panels.)
+- **`MatcherConfig`** (slimmed, `frozen=True, slots=True`): grid `(cols, rows)`, **`crop_x`/
+  `crop_y`** (re-scoped to grid-registration border offsets, consumed by `geometry.py` — *not*
+  the legacy template-border-crop preprocessing), `scale_window`, `rotations`, `tilt_*`,
+  `top_match_count`, `grid_center_weight`, `engine`/`representation`/`backend` (`Literal`-typed
+  closed enums), `torch_device`, `segmentation` (`SegmentationConfig`), `infer_knobs`.
+  Segmentation is overridden **only** through flat `seg_`-prefixed keys (a single override
+  channel — no dict/`SegmentationConfig` dual path); unknown keys raise. **Dropped:**
+  `resize_rethreshold`, `template_cluster*`, `mask_shape_refine`, all `ai_*`, `low_score_*`,
+  `preserve_edges_coarse`, env-var plumbing. Coarse-to-fine is an internal search detail.
+- **`Segmenter`**: `mask(image_bgr, cfg) -> uint8 mask {0,1}`; plus a `mask_boundary(mask01)`
+  helper (erosion-difference clean boundary — the edge map that replaces Canny-on-raw).
+- **`PieceNormalizer`**: `normalize(piece_bgr, mask, cfg) -> PieceNorm{ deskew_deg, core_side_px,
+  knobs_x, knobs_y, core_corners, side_profiles, scale, confidence, orientation_deg }`. The
+  single committed front-end: clean mask → mask-derived closed boundary → core corners →
+  deskew/orientation + per-side tab/hole/flat. Because `normalize` has no `GridRegistration` it
+  **cannot** compute the absolute piece→template scale; it reports the registration-free
+  **`core_side_px`**, which Wave-2 search converts via `geometry.core_side_to_scale(core_side_px,
+  reg)`. `PieceNorm.scale` is only a relative placeholder. `confidence` is for
+  **diagnostics/validation only, never a runtime fallback switch** (see "No fallbacks").
+- **`Representation`**: `template_field(rgb) -> ndarray`, `piece_pattern(rgb, mask) -> (pattern, mask)`.
 - **`CorrelationBackend`**: `match(field, pattern, mask) -> score_map` (NCC-style); OpenCV & Torch.
-- **`MatchEngine`**: ties Representation+Backend+search; future `AIEngine` implements the same
-  protocol so feature-matching can be reintroduced without touching `pipeline.py`.
+- **`MatchEngine`**: ties Representation+Backend+search. It is **constructed with its
+  `GridRegistration`** (it needs grid geometry for D-axis scoring): `get_engine(cfg, grid)`, where
+  `pipeline` builds `grid` via `geometry.register_grid(template_shape, cfg)` and passes it in. So
+  `search(template_field, piece_rgb, piece_mask, norm, cfg)` takes no grid. A future `AIEngine`
+  implements the same protocol, so feature-matching can be reintroduced without touching `pipeline.py`.
 - **Public API preserved** (signatures stable so the app + tests are simple):
   `find_piece_in_template(piece_path, template_path, knobs_x=None, knobs_y=None,
   auto_align=False, infer_knobs=None, template_rotation=None, matcher_config=None) -> MatchPayload`
@@ -130,7 +158,7 @@ matching cores (we match each piece **to the template**, per the explicit constr
 *is* highly transferable is their **piece-normalization front-end**, which solves our three
 weakest spots (knob inference, deskew, scale) more rigorously than the current heuristics.
 
-Source now read in full (copies in `tmp/Zolver-master`, `tmp/jigsaw-puzzle-solver-master`).
+Source read in full (study copies in `tmp/Zolver-master`, `tmp/jigsaw-puzzle-solver-master`).
 Two concrete, complementary front-end methods for `normalize.py` to bake off:
 
 - **Method Z — Zolver turning-angle signature** (`Img/filters.py::my_find_corner_signature`):
@@ -190,12 +218,12 @@ We re-architect two stages, keeping the match-to-template paradigm; each ships *
    cornering method: **Method Z** (Zolver turning-angle signature — *front-runner*: MIT-licensed,
    and yields corners + per-side flat/tab/hole in one pass) vs **Method R** (Harris + best-fitting-
    rectangle — reimplemented from the public write-up, no copied code). Output: **deskew**
-   (replaces Hough auto-align), **scale** (core side ≈ one grid cell — collapses the 11-wide
-   scale sweep to a tight ±refine), **cardinal orientation**, and **per-side flat/tab/hole →
-   `knobs_x/knobs_y`** (non-flat count on left+right vs top+bottom). This is the principled
-   replacement for the fill-ratio knob heuristic. *No fill-ratio fallback ships.* If neither
-   method clears the gate, the remedy is better edge construction (the root-cause fix), not a
-   fallback — we'd revisit with data before shipping.
+   (replaces Hough auto-align), **scale** (via `core_side_px` → `geometry.core_side_to_scale`,
+   collapsing the 11-wide scale sweep to a tight ±refine), **cardinal orientation**, and
+   **per-side flat/tab/hole → `knobs_x/knobs_y`** (non-flat count on left+right vs top+bottom).
+   This is the principled replacement for the fill-ratio knob heuristic. *No fill-ratio fallback
+   ships.* If neither method clears the gate, the remedy is better edge construction (the
+   root-cause fix), not a fallback — we'd revisit with data before shipping.
 
 **B. Correlation representation** (swap behind `Representation`; bake-off picks the single
    winner, then the loser is deleted):
@@ -224,11 +252,13 @@ We re-architect two stages, keeping the match-to-template paradigm; each ships *
    registration/centre jitter, not just the clean cases.
 
 **Bake-off protocol:** (1) reproduce B0 + new front-end + a simple grid scorer; confirm the gate
-(20/20 exact, multipiece ≥24/≥24, no score regression); (2) measure cornering (Z vs R) × repr
-(B0/B1/B2) × grid-scoring (D1–D4) on all 20 singles + both multipiece grids + **knob accuracy** +
-runtime **+ jitter-resilience**; (3) **adopt the single best combination, delete the rest.**
-Acceptance: meets the gate and improves accuracy (esp. knobs toward ~80%) without per-piece score
-regression vs `baseline.csv`. GPU `Torch` backend is a drop-in correlation primitive (speed only —
+(20/20 exact, multipiece ≥24/≥24, B0 score anchor holds); (2) measure cornering (Z vs R) × repr
+(B0/B1/B2) × grid-scoring (D1–D4) on all 20 singles + both multipiece grids on **correctness +
+knob accuracy + top1-top2 margin + runtime + jitter-resilience** (registration / core-centre
+noise) — **not absolute score**, which is representation-specific (the B0 anchor only applies under
+the binary representation); (3) **adopt the single best combination, delete the rest.**
+Acceptance: meets the hard correctness gate and improves accuracy (esp. knobs toward ~80%) with no
+B0-anchor regression. GPU `Torch` backend is a drop-in correlation primitive (speed only —
 rankings identical to OpenCV).
 
 Note (user nuance — "edge detection may matter less in better algos"): if a strong
@@ -238,15 +268,20 @@ size the corner/turning-angle work to that evidence rather than gold-plating it.
 
 ## What we port vs rewrite (default = rewrite from scratch)
 
-- **Port as data, not code:** `media/templates/templates.json`, ground-truth case tables,
-  `tmp/correct_positions.txt`, `tmp/matching_score_table.csv` → `eval/`.
+- **Port as data, not code:** `media/templates/templates.json`, the ground-truth case tables →
+  `eval/data/singles.csv` + `eval/data/multipiece_expected.json`. The frozen `eval/baseline.csv`
+  is **generated** from the legacy matcher *before* migration (the originally-assumed
+  `tmp/matching_score_table.csv` never existed in the repo) — it is regenerated, not ported, and
+  records 20/20 singles exact, `many_pieces` 24/25, `difficult_multipiece` 24/28 by set-match.
 - **Rewrite cleanly, reusing only the math:** the core-side ≈ one-cell relation the front-end
   uses for scale; grid-overlay label geometry and piece-overlay alpha compositing in `viz.py`
   (fiddly — reuse the logic, retype it).
 - **NOT grandfathered — open for redesign (old values are starting references only):** the
   grid-proximity weight (`0.03` → bake-off axis D); the multipiece row-clustering threshold
-  (`median(h)*0.6` → ordering only, now cosmetic); the `KNOB_WIDTH_FRAC` scale-window (→ replaced
-  by deterministic corner-derived scale). No constant ships unless re-derived or harness-justified.
+  (`median(h)*0.6` → ordering only, now cosmetic) and the min-area threshold (Wave-1-derived from
+  `cfg`/first principles, not a constant smuggled into a signature); the `KNOB_WIDTH_FRAC`
+  scale-window (→ replaced by deterministic corner-derived scale). No constant ships unless
+  re-derived or harness-justified.
 - **Port faithfully (kept feature):** the **joke ad banners** (`get_random_ad`,
   Muspan/Schnakenberg/Julia gags, Muspan logo data-URI) into `app/views.py` as a small
   self-contained module — behaviour preserved, just relocated out of the monolith.
@@ -256,38 +291,56 @@ size the corner/turning-angle work to that evidence rather than gold-plating it.
   its [write-up](https://medium.com/data-science/solving-jigsaw-puzzles-with-python-and-opencv-d775ba730660).
   If Method Z code is adapted, retain Zolver's **MIT copyright notice** in `normalize.py`'s
   header (MIT is compatible with our GPL-3.0). Method R is **reimplemented from scratch** (its
-  repo has no license) — credit the blog, copy no code. The vendored repos in `tmp/` are
-  study-only and are **not committed** (they'd land in `old/`/ignored, not the new tree).
+  repo has no license) — credit the blog, copy no code. The study copies in `tmp/` are
+  **not committed**.
 - **Keep assets/build infra in place:** `media/`, `LICENSE`, `versioneer.py`/`_version.py`,
   `.gitignore`, `AGENTS.md`, `.env.example`.
-- **Rewrite:** `pyproject.toml` (drop `vismatch`; make `rembg`/`torch` optional extras),
-  `README.md`, `FEATURES.md`, `Dockerfile`, `requirements.txt`.
+- **Rewrite (Wave 3):** `pyproject.toml` (drop `vismatch`; make `rembg`/`torch` optional extras;
+  fix the `setuptools` package list to include subpackages), `README.md`, `FEATURES.md`,
+  `Dockerfile`, `requirements.txt`.
+
+## Coding conventions (set in Wave 0, enforced going forward)
+
+- **Modern typing only:** PEP 585/604 builtins (`list`/`dict`/`tuple`, `X | None`), `Literal`
+  for closed enums, `from __future__ import annotations` everywhere. Enforced by ruff
+  `lint.select = ["E","F","I","UP","B"]` so later waves can't reintroduce the legacy `typing` soup.
+- **Typed dataclasses, not dict soup:** result/value types are `@dataclass(slots=True)`; config
+  types are `frozen=True, slots=True`. No `list[dict]` matches, no 127-element tuples.
+- **One override channel:** config overrides are a flat dict with `seg_`-prefixed segmentation
+  keys; unknown keys raise. No env-var or legacy-key tolerance, no dict-or-dataclass dual paths.
 
 ## Parallelization plan (subagent waves)
 
-Contracts above are fixed in Wave 0 so later waves run in parallel against stable interfaces.
+Contracts above are fixed in Wave 0 so later waves run against stable interfaces.
 
 - **Wave 0 — Scaffold & gate (sequential, orchestrator):** create branch; move old code to
   `old/`; create package skeleton; write `payload.py`, `config.py`, `templates.py`,
   `imaging.py`, the `MatchEngine`/`Representation`/`Backend`/`Segmenter` protocol stubs; build
-  **`eval/harness.py` + frozen baseline** so the gate exists before any algorithm work.
+  **`eval/harness.py` + frozen baseline** so the gate exists before any algorithm work; run the
+  inertia review and fold its findings into the contracts. *(Complete — see Progress.)*
 - **Wave 1 — Independent modules (parallel agents):**
   - A: `segmentation.py` — clean mask (threshold/HSV + medianBlur + close-to-link-edges +
     largest-component + contour-smooth) + **mask-derived boundary** helper + optional rembg + tests.
   - B: `geometry.py` (grid registration: cell centres w/ crop offsets + non-uniform aspect,
-    px<->cell, core-side→scale) + tests.
+    px<->cell, `core_side_to_scale`) + tests.
   - C: `viz.py` (overlays, diagnostics, overview) + tests.
   - D: `multipiece.py` — piece separation **bake-off** (contours vs distance-transform/watershed
     for crowded `difficult_multipiece`) + cosmetic ordering + **set-match scorer** in the harness.
   - E: `normalize.py` — corner/contour front-end. Prototype **Method Z** (Zolver turning-angle,
     MIT) and **Method R** (Harris+best-rect, reimplemented) behind one interface; corners →
-    deskew/scale/orientation + per-side flat/tab/hole → knobs. Tests vs the 20 singles' known knobs.
+    deskew/`core_side_px`/orientation + per-side flat/tab/hole → knobs. Tests vs the 20 singles' known knobs.
+
+  *Dependency reality:* the five are **not** fully independent — E (normalize) consumes A
+  (`segmentation.mask_boundary`) + B (`geometry.core_side_to_scale`), and D (multipiece) consumes
+  A. To preserve parallelism, agents code against the **published contracts** and unit-test in
+  isolation with synthetic fixtures (E: synthetic masks with known tab/hole counts; D: synthetic
+  multi-blob masks). Real cross-module data flow is wired at Wave-2 integration.
 - **Wave 2 — Bake-off (parallel prototyping, orchestrator integrates → ships ONE combo):**
   cornering (Z vs R) × representation (B0/B1/B2) × grid-scoring (D1 grid-as-space / D2 cell-window /
   D3 soft-tuned / D4 none) behind the protocols; `search.py` single-pass (position × 4 cardinals ×
-  tight refine). Run the harness over the matrix **including jitter-resilience** (registration /
-  core-centre noise), **adopt the single best combo, delete the losers** (and unused method code).
-  GPU backend parity-checked here.
+  tight refine); `pipeline.py` orchestration wired (the functional test xfails turn live here).
+  Run the harness over the matrix **including jitter-resilience**, **adopt the single best combo,
+  delete the losers** (and unused method code). GPU backend parity-checked here.
 - **Wave 3 — App & CLI (parallel agents):** `app/` (interface/callbacks/state/views — typed
   state replaces the 127-tuple; **ad banners ported into `views.py`**), `cli/export_grid.py`,
   rewrite `pyproject`/docs.
@@ -298,21 +351,28 @@ Contracts above are fixed in Wave 0 so later waves run in parallel against stabl
 
 1. `git checkout copilot/add-ai-matching-method && git checkout -b rebuild`.
 2. `git mv` into `old/`: `app.py`, `wcmbot/`, `export_template_grid.py`, `tests/`,
-   `examples/`, `_will/`, `local/`, `tmp/` scripts, `bench_matcher.py`. Leave `media/`,
-   build infra, `AGENTS.md` in place. Copy the four ground-truth/data files into `eval/`.
-3. The vendored reference repos (`tmp/Zolver-master`, `tmp/jigsaw-puzzle-solver-master`) are
-   **study-only**: do not commit them (gitignore or delete). We reimplement; we do not vendor —
-   attribution lives in `README.md` (Zolver MIT notice retained in `normalize.py` if Method Z code
-   is adapted).
-4. Scaffold the new tree. Confirm `old/` still imports in isolation (reference only; not run).
+   `examples/`, scratch dirs (`_will/`, `local/`). Leave `media/`, build infra, `AGENTS.md`
+   in place. Port the ground-truth tables into `eval/data/` as data.
+3. **Generate the frozen baseline:** run the legacy matcher over all 20 singles + 2 multipiece
+   grids *before* migration and freeze the per-piece scores at `eval/baseline.csv` (the
+   originally-assumed `tmp/matching_score_table.csv` did not exist).
+4. The study copies (`tmp/Zolver-master`, `tmp/jigsaw-puzzle-solver-master`) are **study-only**:
+   not committed. We reimplement; we do not vendor — attribution lives in `README.md` (Zolver MIT
+   notice retained in `normalize.py` if Method Z code is adapted).
+5. Scaffold the new tree. Confirm `old/` still imports in isolation (reference only; not run).
 
 ## Verification
 
 - **Gate:** `python -m eval.harness` → table of (expected vs got) per piece, knob accuracy,
-  per-piece score vs `baseline.csv`, runtimes, and jitter-resilience. Must show 20/20 singles
-  exact, multipiece ≥24/≥24 by **set-match**, knobs ≥ baseline (target ~80%), no score regression.
-- **Tests:** `pytest tests/test_functional.py -v` (ground-truth assertions) + per-module units.
-- **Lint/format:** `ruff format && ruff check` (per `AGENTS.md`).
+  top1-top2 margin, runtimes, and (Wave 2+) jitter-resilience; B0 score anchor vs `baseline.csv`
+  when `representation == binary`. Must show 20/20 singles exact, multipiece ≥24/≥24 by
+  **set-match**, knobs ≥ baseline (target ~80%), no B0-anchor regression.
+- **Tests:** `pytest` — `tests/test_contracts.py` (live interface pins, green throughout) +
+  `tests/test_functional.py` (the ground-truth gate; **xfail-until-implemented**, so the suite is
+  green during Waves 0–1 and the assertions turn live automatically once Wave 2 wires the
+  pipeline). Legacy mask-helper unit tests (`_fill_mask_holes`, `_mask_by_gradient`, …) were **not**
+  ported — they tested legacy internals that no longer exist.
+- **Lint/format:** `ruff format && ruff check` (per `AGENTS.md`; `lint.select` includes `UP`).
 - **App smoke:** launch Gradio (`python -m wcmbot.app.main`), one Playwright test: upload
   `piece_1.jpg`, confirm a Row/Col result renders.
 - **CPU + GPU:** harness on CPU (HF parity) and, where available, Torch backend producing
@@ -321,7 +381,7 @@ Contracts above are fixed in Wave 0 so later waves run in parallel against stabl
 ## Open risks
 
 - Grass set scores are low (0.51–0.58) — least headroom before regression; bake-off must
-  watch these closely.
+  watch these closely (via correctness + margin, since absolute score is representation-specific).
 - A new representation could pass singles but shift a multipiece edge case below 24 — harness
   catches this before adoption.
 - rembg/torch as optional extras must degrade gracefully when absent (HF CPU import safety).
@@ -329,91 +389,36 @@ Contracts above are fixed in Wave 0 so later waves run in parallel against stabl
   Per the no-fallbacks directive the remedy is **better edge construction** (mask-derived clean
   boundary, close-to-link, contour smoothing — the root-cause insight), not a runtime fallback.
   The gate is the safety net: nothing ships until the harness confirms 20/20 + multipiece +
-  no score regression. If it can't clear the gate, we stop and revisit the approach with data
+  no B0-anchor regression. If it can't clear the gate, we stop and revisit the approach with data
   before shipping — we do not bolt on the old heuristic.
 
 ---
 
-## STATUS LOG
+## Progress
 
-### Wave 0 — DONE (branch `rebuild`, pushed to `origin/rebuild`)
-
-Implemented and verified (ruff clean; `pytest` = 13 passed, 22 xfailed; harness runs
-end-to-end against stubs):
+**Wave 0 — DONE** (branch `rebuild`, pushed to `origin/rebuild`; ruff clean, `pytest` =
+13 passed / 22 xfailed, harness runs end-to-end against stubs):
 
 - **Branch + migration:** `rebuild` cut from `copilot/add-ai-matching-method`; legacy code
-  `git mv`'d into `old/` (history preserved): `app.py`, `wcmbot/`, `tests/`, `examples/`,
-  `export_template_grid.py`. Untracked scratch (`_will/`, `local/`) moved too. `old/` is
-  reference-only (its imports are intentionally broken; not run, ruff-excluded).
-- **New package contracts (frozen for parallel waves):** `payload.py` (typed `Match` /
-  `MatchPayload` — no more `list[dict]`), `config.py` (slimmed `MatcherConfig` +
-  `SegmentationConfig`; legacy soup dropped; unknown keys raise), `templates.py`, `imaging.py`,
-  plus Protocol stubs: `segmentation.py`, `geometry.py`, `normalize.py` (+ `PieceNorm`),
-  `viz.py`, `multipiece.py` (typed `MultipieceRegion`), `matching/{representation,backend,search}`,
-  `pipeline.py` (stable public API: `find_piece_in_template[_bgr]`, `render_primary_views`).
-- **Gate built first:** `eval/harness.py` runs all 20 singles + 2 multipiece grids; reports
-  exact accuracy, set-match, knob accuracy, confidence margin, runtime. `tests/test_contracts.py`
-  (13 live tests pin the Wave-0 interfaces) + `tests/test_functional.py` (the gate, xfails until
-  Wave 2 wires the pipeline).
-- **Attribution:** README Acknowledgments added (Zolver MIT, ralbertazzi write-up); Zolver MIT
-  notice to be retained in `normalize.py` header when Method Z is adapted (Wave 1 E).
+  `git mv`'d into `old/` (history preserved; imports intentionally broken; not run, ruff-excluded).
+  Ground-truth ported to `eval/data/{singles.csv,multipiece_expected.json}`; baseline regenerated
+  from the legacy matcher pre-migration and frozen at `eval/baseline.csv`. `templates.json` grass
+  overrides remapped to the slimmed schema (`seg_mode`/`seg_hsv_ranges`).
+- **Contracts frozen** (see "Key contracts"): typed `payload`, slimmed `config`, `templates`,
+  `imaging`, and Protocol stubs for every module + `eval/harness.py` + `tests/test_contracts.py`
+  (live) + `tests/test_functional.py` (the gate, xfail until Wave 2).
+- **Attribution:** README Acknowledgments added (Zolver MIT, ralbertazzi write-up).
+- **Inertia review done and folded into the contracts** (read-only audit of the scaffold +
+  `eval/harness.py` + port-vs-rewrite choices):
+  - Collapsed the `build_matcher_config` segmentation dual-path to the single flat `seg_` channel.
+  - Dropped per-candidate `knobs_x`/`knobs_y` from `Match` (knobs are per-piece → `MatchPayload`).
+  - Added `PieceNorm.core_side_px` and demoted `PieceNorm.scale` to a relative placeholder (the
+    absolute scale needs `geometry.core_side_to_scale`, which `normalize` cannot reach).
+  - Made `get_engine(cfg, grid)` / the `MatchEngine` protocol self-consistent about who supplies
+    `GridRegistration` (constructor, not `search`).
+  - Modernized all typing to PEP 585/604 + `Literal` enums + `slots=True`, enforced by ruff
+    `lint.select = ["E","F","I","UP","B"]`; removed the smuggled `min_area_frac` constant;
+    registered the `e2e` pytest marker.
 
-### Wave-0 deviations & amendments to the plan (read before Wave 1/2)
-
-1. **Frozen baseline did NOT exist (plan assumed it did).** `tmp/matching_score_table.csv` and
-   `tmp/correct_positions.txt` were never in the repo. The baseline was **regenerated from the
-   legacy matcher before migration** and frozen at `eval/baseline.csv` (20/20 singles exact;
-   `many_pieces` 24/25, `difficult_multipiece` 24/28 by set-match). Ground-truth tables ported to
-   `eval/data/{singles.csv,multipiece_expected.json}` as data. ⇒ *Plan wording "port
-   tmp/matching_score_table.csv" is obsolete; the file is generated, not ported.*
-
-2. **Score no-regression semantics fixed (user concern i).** Absolute top-1 score is
-   representation- AND pipeline-specific, so "new.score vs legacy.score" is apples-to-oranges
-   once the bake-off swaps B0→B1/B2 or changes grid scoring — it would manufacture phantom
-   regressions and mask real ones. **New gate design:** the *hard* gate is correctness
-   (exact singles + set-match multipiece + knob accuracy) — semantics-free. Absolute score vs
-   `baseline.csv` is demoted to a **B0 reproduction anchor**, enforced *only when
-   `cfg.representation == "binary"`*. The durable, representation-invariant confidence signal is
-   the **top1-top2 margin**, reported per piece. ⇒ *Supersedes the plan's flat "no score
-   regression vs baseline beyond epsilon"; the Wave-2 bake-off must compare combos on
-   correctness + knobs + margin + jitter-resilience, NOT absolute score.*
-
-3. **`MatcherConfig.crop_x/crop_y` retained but re-scoped.** The plan says "drop `crop_*`", but
-   the public API (`find_piece_in_template`) has no other channel to pass per-template grid
-   offsets. They're kept as **grid-registration offsets** consumed by `geometry.register_grid`
-   (NOT the legacy template-border-crop preprocessing). `templates.json` grass overrides were
-   remapped to the slimmed schema (`seg_mode`/`seg_hsv_ranges`); all other legacy overrides
-   dropped.
-
-4. **`MatchEngine.search` signature note for Wave 2.** `pipeline` must build the
-   `GridRegistration` (via `geometry.register_grid(template_shape, cfg)`) and pass it into the
-   engine, since the engine needs grid geometry for D-axis scoring. (Current `ClassicalEngine`
-   takes `grid` in its constructor — fine.)
-
-5. **`PieceNorm.scale` vs measured size (Wave 1 E / Wave 2 friction — DECIDE EARLY).**
-   `normalize(piece_bgr, mask, cfg)` has no `GridRegistration`, so it cannot compute the absolute
-   piece→template scale factor (that needs the template cell size). Recommendation: have
-   `normalize` populate a measured **`core_side_px`** on `PieceNorm` and let Wave-2 search convert
-   it via `geometry.core_side_to_scale(reg)`; keep `PieceNorm.scale` as a placeholder/relative
-   estimate. `PieceNorm` lives in `normalize.py`, so adding `core_side_px` is non-breaking.
-
-6. **Functional test is xfail-until-implemented**, not skipped — assertions go live automatically
-   when Wave 2 lands. Legacy mask-helper unit tests (`_fill_mask_holes`, `_mask_by_gradient`, …)
-   were NOT ported — they tested legacy internals that no longer exist.
-
-### Pending before Wave 1 (user-requested)
-
-- **(ii) Inertia review — NOT YET DONE.** User asked for a *review subagent* to audit the new
-  scaffold + contracts for places where legacy patterns were reused "out of inertia" when a
-  better modern alternative exists. **Run this as the FIRST step of the next session** (read-only
-  review of `wcmbot/` contracts + `eval/harness.py` + the port-vs-rewrite choices), fold its
-  findings into the contracts, *then* launch the Wave-1 parallel agents (A segmentation,
-  B geometry, C viz, D multipiece, E normalize). One self-flagged candidate already: the
-  `config.build_matcher_config` "segmentation accepts dict OR SegmentationConfig" dual path is
-  mild hedging — consider collapsing to one form.
-
-- **Wave 1 dependency reality:** the five modules are not fully independent — E (normalize)
-  consumes A (`segmentation.mask_boundary`) and B (`geometry.core_side_to_scale`); D (multipiece)
-  consumes A. Mitigation for parallelism: agents code against the **published contracts** and
-  unit-test in isolation with synthetic fixtures (E: synthetic masks with known tab/hole counts;
-  D: synthetic multi-blob masks). Real cross-module data flow is wired at Wave-2 integration.
+**Next: Wave 1** — the five parallel module agents (A segmentation, B geometry, C viz,
+D multipiece, E normalize) against the now-stable contracts.

@@ -10,13 +10,12 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Tuple
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 TEMPLATE_CONFIG_PATH = BASE_DIR / "media" / "templates" / "templates.json"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TemplateSpec:
     template_id: str
     label: str
@@ -28,16 +27,16 @@ class TemplateSpec:
     default_rotation: int = 0
     auto_align_default: bool = True
     export_width_cm: float = 66.0
-    piece_dirs: Tuple[Path, ...] = field(default_factory=tuple)
-    matcher_overrides: Dict[str, object] = field(default_factory=dict)
+    piece_dirs: tuple[Path, ...] = field(default_factory=tuple)
+    matcher_overrides: dict[str, object] = field(default_factory=dict)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TemplateRegistry:
-    templates: Dict[str, TemplateSpec]
+    templates: dict[str, TemplateSpec]
     default_template_id: str
 
-    def choices(self) -> List[Tuple[str, str]]:
+    def choices(self) -> list[tuple[str, str]]:
         return [(spec.label, spec.template_id) for spec in self.templates.values()]
 
     def get(self, template_id: str) -> TemplateSpec:
@@ -65,7 +64,7 @@ def load_template_registry(
     if not templates_data:
         raise ValueError("Template config must include a non-empty templates list.")
 
-    templates: Dict[str, TemplateSpec] = {}
+    templates: dict[str, TemplateSpec] = {}
     for entry in templates_data:
         template_id = entry["id"]
         templates[template_id] = TemplateSpec(

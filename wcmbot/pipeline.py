@@ -7,8 +7,6 @@ Wave 2 once segmentation/normalize/search land.
 
 from __future__ import annotations
 
-from typing import Dict, Optional
-
 import numpy as np
 
 from .config import MatcherConfig, build_matcher_config
@@ -19,12 +17,12 @@ from .payload import MatchPayload
 def find_piece_in_template(
     piece_image_path: str,
     template_image_path: str,
-    knobs_x: Optional[int] = None,
-    knobs_y: Optional[int] = None,
+    knobs_x: int | None = None,
+    knobs_y: int | None = None,
     auto_align: bool = False,
-    infer_knobs: Optional[bool] = None,
-    template_rotation: Optional[int] = None,
-    matcher_config: Optional[MatcherConfig] = None,
+    infer_knobs: bool | None = None,
+    template_rotation: int | None = None,
+    matcher_config: MatcherConfig | None = None,
 ) -> MatchPayload:
     """Locate a single piece within the template. Public API (stable)."""
     piece_bgr = load_bgr(piece_image_path)
@@ -43,12 +41,12 @@ def find_piece_in_template(
 def find_piece_in_template_bgr(
     piece_bgr: np.ndarray,
     template_image_path: str,
-    knobs_x: Optional[int] = None,
-    knobs_y: Optional[int] = None,
+    knobs_x: int | None = None,
+    knobs_y: int | None = None,
     auto_align: bool = False,
-    infer_knobs: Optional[bool] = None,
-    template_rotation: Optional[int] = None,
-    matcher_config: Optional[MatcherConfig] = None,
+    infer_knobs: bool | None = None,
+    template_rotation: int | None = None,
+    matcher_config: MatcherConfig | None = None,
 ) -> MatchPayload:
     """Like :func:`find_piece_in_template` but takes a BGR array (avoids disk IO
     when solving multipiece grids). Public API (stable).
@@ -62,7 +60,7 @@ def find_piece_in_template_bgr(
 
 def render_primary_views(
     payload: MatchPayload, match_index: int
-) -> Dict[str, np.ndarray]:
+) -> dict[str, np.ndarray]:
     """Assemble the diagnostic view dict for a given match. Public API (stable).
     TODO(Wave 3 app / Wave 1 C viz): build from payload + viz primitives."""
     raise NotImplementedError("Wave 3: render_primary_views")

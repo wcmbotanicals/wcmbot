@@ -32,7 +32,6 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -66,8 +65,8 @@ class SingleCase:
     col: int
 
 
-def load_singles() -> List[SingleCase]:
-    out: List[SingleCase] = []
+def load_singles() -> list[SingleCase]:
+    out: list[SingleCase] = []
     with open(DATA / "singles.csv", newline="") as f:
         for r in csv.DictReader(f):
             out.append(
@@ -84,8 +83,8 @@ def load_singles() -> List[SingleCase]:
     return out
 
 
-def load_baseline() -> Dict[Tuple[str, str], float]:
-    out: Dict[Tuple[str, str], float] = {}
+def load_baseline() -> dict[tuple[str, str], float]:
+    out: dict[tuple[str, str], float] = {}
     if not BASELINE_CSV.exists():
         return out
     with open(BASELINE_CSV, newline="") as f:
@@ -112,7 +111,7 @@ def config_for(template_id: str):
 
 
 def set_match_count(
-    placed: List[Tuple[int, int]], expected: List[Tuple[int, int]]
+    placed: list[tuple[int, int]], expected: list[tuple[int, int]]
 ) -> int:
     """1:1 set-match: size of the multiset intersection."""
     return sum((Counter(placed) & Counter(expected)).values())
@@ -126,15 +125,15 @@ class SingleResult:
     case: SingleCase
     status: str  # "ok" | "wrong" | "error"
     detail: str = ""
-    score: Optional[float] = None  # top-1 score (representation-specific!)
-    margin: Optional[float] = None  # top1 - top2 (representation-INVARIANT confidence)
+    score: float | None = None  # top-1 score (representation-specific!)
+    margin: float | None = None  # top1 - top2 (representation-INVARIANT confidence)
     representation: str = ""  # which representation produced `score`
     runtime_s: float = 0.0
 
 
-def run_singles(jitter: float = 0.0) -> List[SingleResult]:
+def run_singles(jitter: float = 0.0) -> list[SingleResult]:
     cases = load_singles()
-    results: List[SingleResult] = []
+    results: list[SingleResult] = []
     for c in cases:
         spec = REGISTRY.get(c.template_id)
         cfg = config_for(c.template_id)
@@ -202,18 +201,18 @@ class GridResult:
     expected_count: int = 0
     correct: int = 0
     minimum: int = 0
-    knob_correct: Optional[int] = None
+    knob_correct: int | None = None
     detail: str = ""
     runtime_s: float = 0.0
 
 
-def run_multipiece() -> List[GridResult]:
+def run_multipiece() -> list[GridResult]:
     spec_data = load_multipiece_expected()
     template_id = spec_data["template_id"]
     spec = REGISTRY.get(template_id)
     cfg = config_for(template_id)
     tmpl = os.fspath(spec.template_path)
-    results: List[GridResult] = []
+    results: list[GridResult] = []
 
     for grid_fn, info in spec_data["grids"].items():
         expected_cells = {int(k): tuple(v) for k, v in info["expected_cells"].items()}
@@ -227,7 +226,7 @@ def run_multipiece() -> List[GridResult]:
             grid_bgr = cv2.cvtColor(np.array(grid_img), cv2.COLOR_RGB2BGR)
             regions, _ = find_multipiece_regions(grid_bgr, cfg)
 
-            placed: List[Tuple[int, int]] = []
+            placed: list[tuple[int, int]] = []
             knob_correct = 0
             for idx, region in enumerate(regions, start=1):
                 x, y, w, h = region.bbox
@@ -299,7 +298,7 @@ def run_multipiece() -> List[GridResult]:
 # reporting
 # --------------------------------------------------------------------------- #
 def _report_singles(
-    results: List[SingleResult], baseline: Dict[Tuple[str, str], float]
+    results: list[SingleResult], baseline: dict[tuple[str, str], float]
 ) -> dict:
     """Report single-piece results.
 
@@ -320,7 +319,7 @@ def _report_singles(
     """
     print("\n=== SINGLE PIECES (exact knobs+rot+row+col) ===")
     n_ok = n_err = 0
-    b0_regressions: List[str] = []  # only meaningful under the binary anchor
+    b0_regressions: list[str] = []  # only meaningful under the binary anchor
     for r in results:
         key = (r.case.template_id, r.case.piece)
         base = baseline.get(key)
@@ -352,7 +351,7 @@ def _report_singles(
     }
 
 
-def _report_multipiece(results: List[GridResult]) -> dict:
+def _report_multipiece(results: list[GridResult]) -> dict:
     print("\n=== MULTIPIECE (set-match) ===")
     all_pass = True
     any_err = False
@@ -374,7 +373,7 @@ def _report_multipiece(results: List[GridResult]) -> dict:
     return {"all_pass": all_pass, "errors": any_err}
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="WCMBot correctness gate")
     ap.add_argument(
         "--singles", action="store_true", help="singles only (skip multipiece)"
@@ -406,13 +405,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             "  PIPELINE NOT YET IMPLEMENTED (NotImplementedError) — gate cannot pass."
         )
         print(
-            "  This is expected during Wave 0/1; the gate goes green once Wave 2 wires the pipeline."
+            "  This is expected during Wave 0/1; the gate goes green once "
+            "Wave 2 wires the pipeline."
         )
         return 2
     passed = gate_singles and gate_multi and b0_anchor_ok
-    print(
-        f"  singles (exact): {'PASS' if gate_singles else 'FAIL'} ({s['ok']}/{s['total']})"
-    )
+    singles_flag = "PASS" if gate_singles else "FAIL"
+    print(f"  singles (exact): {singles_flag} ({s['ok']}/{s['total']})")
     print(f"  multipiece (set-match): {'PASS' if gate_multi else 'FAIL'}")
     if s["b0_regressions"]:
         print(f"  B0 reproduction anchor: FAIL ({len(s['b0_regressions'])} regressed)")

@@ -26,28 +26,37 @@ switch (no-fallbacks directive).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List, Optional, Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 import numpy as np
 
 from .config import MatcherConfig
 
-# Per-side classification labels.
-FLAT = "flat"
-TAB = "tab"  # outward knob (HEAD in Zolver terms)
-HOLE = "hole"  # inward indent
+# Per-side classification labels (closed set).
+SideType = Literal["flat", "tab", "hole"]
+FLAT: SideType = "flat"
+TAB: SideType = "tab"  # outward knob (HEAD in Zolver terms)
+HOLE: SideType = "hole"  # inward indent
 
 
-@dataclass
+@dataclass(slots=True)
 class PieceNorm:
-    """Output of the normalization front-end."""
+    """Output of the normalization front-end.
+
+    ``core_side_px`` is the measured core-side length in piece pixels — the
+    registration-free quantity the normalizer can actually produce. The absolute
+    piece→template scale is **not** computable here (it needs the template cell
+    size), so Wave-2 search converts ``core_side_px`` via
+    :func:`geometry.core_side_to_scale`; ``scale`` is only a relative placeholder.
+    """
 
     deskew_deg: float
-    scale: float
-    knobs_x: Optional[int]
-    knobs_y: Optional[int]
+    core_side_px: float  # measured core side length (px); registration-free
+    knobs_x: int | None
+    knobs_y: int | None
     core_corners: np.ndarray  # (4, 2) float, ordered
-    side_profiles: List[str]  # length-4: FLAT/TAB/HOLE per side
+    side_profiles: list[SideType]  # length-4: FLAT/TAB/HOLE per side
+    scale: float = 1.0  # relative placeholder; absolute via core_side_to_scale
     confidence: float = 0.0  # diagnostics only — NOT a fallback switch
     orientation_deg: int = 0  # cardinal orientation estimate (0/90/180/270)
 

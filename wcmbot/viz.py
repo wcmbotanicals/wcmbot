@@ -9,8 +9,6 @@ adapt the overlay to the typed :class:`~wcmbot.payload.Match` (attribute access:
 
 from __future__ import annotations
 
-from typing import List, Optional, Tuple
-
 import numpy as np
 
 from .multipiece import MultipieceRegion
@@ -46,8 +44,8 @@ def overlay_piece_on_template(
 
 def build_multipiece_overview(
     grid_bgr: np.ndarray,
-    regions: List[MultipieceRegion],
-    colors_bgr: List[Tuple[int, int, int]],
+    regions: list[MultipieceRegion],
+    colors_bgr: list[tuple[int, int, int]],
     *,
     max_dim: int = 1400,
 ) -> np.ndarray:
@@ -57,11 +55,11 @@ def build_multipiece_overview(
 
 
 def stack_images_vertical(
-    images: List[np.ndarray],
+    images: list[np.ndarray],
     *,
     gap: int = 8,
     background: int = 255,
     max_width: int = 0,
-) -> Tuple[Optional[np.ndarray], List[int]]:
+) -> tuple[np.ndarray | None, list[int]]:
     """Stack RGB images vertically. TODO(Wave 1 C): port."""
     raise NotImplementedError("Wave 1 C: stack_images_vertical")

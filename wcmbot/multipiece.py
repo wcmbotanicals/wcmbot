@@ -13,8 +13,8 @@ The harness owns the set-match scorer; this module just produces regions/payload
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Iterator, List, Optional, Tuple
 
 import numpy as np
 
@@ -22,9 +22,9 @@ from .config import MatcherConfig
 from .payload import MatchPayload
 
 
-@dataclass
+@dataclass(slots=True)
 class MultipieceRegion:
-    bbox: Tuple[int, int, int, int]  # x, y, w, h
+    bbox: tuple[int, int, int, int]  # x, y, w, h
     contour: np.ndarray
     area: float
 
@@ -32,14 +32,14 @@ class MultipieceRegion:
 def find_multipiece_regions(
     image_bgr: np.ndarray,
     cfg: MatcherConfig,
-    *,
-    min_area_frac: float = 0.002,
-) -> Tuple[List[MultipieceRegion], np.ndarray]:
+) -> tuple[list[MultipieceRegion], np.ndarray]:
     """Detect per-piece regions. Returns (regions, mask01).
 
     TODO(Wave 1 D): segment via ``segmentation.get_segmenter``, then separate
-    (bake-off: contours vs distance-transform/watershed). Re-derive
-    ``min_area_frac`` and any clustering threshold; old values are references.
+    (bake-off: contours vs distance-transform/watershed). The min-area and any
+    clustering threshold are Wave-1-derived (from ``cfg`` or first principles),
+    not blessed constants smuggled into this signature — old values are
+    references only.
     """
     raise NotImplementedError("Wave 1 D: find_multipiece_regions")
 
@@ -49,8 +49,8 @@ def iter_multipiece_payloads(
     template_image_path: str,
     cfg: MatcherConfig,
     *,
-    template_rotation: Optional[int] = None,
-) -> Iterator[Tuple[int, MatchPayload]]:
+    template_rotation: int | None = None,
+) -> Iterator[tuple[int, MatchPayload]]:
     """Yield (region_index, MatchPayload) for each detected piece.
 
     TODO(Wave 1 D / Wave 2): crop each region (with small pad) and run the

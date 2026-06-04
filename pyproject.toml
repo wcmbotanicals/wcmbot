@@ -33,6 +33,18 @@ ai = ["vismatch"]
 # old/ is reference-only (not run, not linted); _version.py is generated.
 extend-exclude = ["old", "tmp", "puzzle", "wcmbot/_version.py", "versioneer.py"]
 
+[tool.ruff.lint]
+# E/F = pyflakes+pycodestyle, I = isort, UP = pyupgrade (keeps PEP 585/604
+# modern typing enforced so later waves don't reintroduce legacy `typing` soup),
+# B = bugbear.
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "e2e: end-to-end ground-truth gate cases (slow; exercise the full pipeline)",
+]
+
 [tool.versioneer]
 VCS = "git"
 style = "pep440"

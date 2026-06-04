@@ -7,7 +7,6 @@ lives here.
 from __future__ import annotations
 
 import os
-from typing import Tuple
 
 import cv2
 import numpy as np
@@ -58,7 +57,7 @@ def rotate_expand(
     angle_deg: float,
     *,
     interpolation: int = cv2.INTER_LINEAR,
-    border_value: int | Tuple[int, int, int] = 0,
+    border_value: int | tuple[int, int, int] = 0,
 ) -> np.ndarray:
     """Rotate around the centre by an arbitrary angle, expanding the canvas to
     avoid clipping. Positive ``angle_deg`` is clockwise."""
@@ -87,7 +86,7 @@ def pad(
     left: int,
     right: int,
     *,
-    value: int | Tuple[int, int, int] = 0,
+    value: int | tuple[int, int, int] = 0,
 ) -> np.ndarray:
     return cv2.copyMakeBorder(
         img, top, bottom, left, right, cv2.BORDER_CONSTANT, value=value
@@ -95,7 +94,7 @@ def pad(
 
 
 def resize(
-    img: np.ndarray, size_wh: Tuple[int, int], *, interpolation: int | None = None
+    img: np.ndarray, size_wh: tuple[int, int], *, interpolation: int | None = None
 ) -> np.ndarray:
     """Resize to ``(width, height)``. Default interpolation picks AREA for
     shrink, LINEAR for grow."""

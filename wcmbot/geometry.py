@@ -13,14 +13,13 @@ No grandfathered constants: any tolerance/weight is re-derived or harness-chosen
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Tuple
 
 import numpy as np
 
 from .config import MatcherConfig
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GridRegistration:
     """Resolved grid geometry for a specific template image."""
 
@@ -31,7 +30,7 @@ class GridRegistration:
     origin_x: float  # interior top-left x (crop offset) in template px
     origin_y: float
 
-    def cell_center(self, row: int, col: int) -> Tuple[float, float]:
+    def cell_center(self, row: int, col: int) -> tuple[float, float]:
         """1-indexed (row, col) -> (x, y) pixel centre."""
         raise NotImplementedError("Wave 1 B: GridRegistration.cell_center")
 
@@ -39,13 +38,13 @@ class GridRegistration:
         """All cell centres as an (rows*cols, 2) float array of (x, y)."""
         raise NotImplementedError("Wave 1 B: GridRegistration.cell_centers")
 
-    def px_to_cell(self, x: float, y: float) -> Tuple[int, int]:
+    def px_to_cell(self, x: float, y: float) -> tuple[int, int]:
         """Pixel -> nearest 1-indexed (row, col), clamped to the grid."""
         raise NotImplementedError("Wave 1 B: GridRegistration.px_to_cell")
 
 
 def register_grid(
-    template_shape: Tuple[int, int], cfg: MatcherConfig
+    template_shape: tuple[int, int], cfg: MatcherConfig
 ) -> GridRegistration:
     """Build the grid registration for a template of shape (H, W).
 

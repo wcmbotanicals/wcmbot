@@ -4,6 +4,8 @@ interfaces the parallel waves build against."""
 
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError
+
 import numpy as np
 import pytest
 
@@ -52,7 +54,7 @@ def test_config_unknown_seg_key_raises():
 
 def test_config_is_frozen():
     cfg = build_matcher_config()
-    with pytest.raises(Exception):
+    with pytest.raises(FrozenInstanceError):
         cfg.cols = 99  # type: ignore[misc]
     assert isinstance(cfg, MatcherConfig)
 
@@ -104,8 +106,6 @@ def _match(**kw) -> Match:
         grid_score=0.7,
         rot=90,
         scale=1.0,
-        knobs_x=1,
-        knobs_y=1,
         tl=(0, 0),
         br=(10, 10),
         center=(5.0, 5.0),
