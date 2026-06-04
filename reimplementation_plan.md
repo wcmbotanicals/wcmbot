@@ -70,10 +70,10 @@ wcmbot/
   __init__.py        # public API re-exports + version
   config.py          # MatcherConfig (slimmed, frozen+slots), Literal enums, build_matcher_config(), CLI/registry merge
   payload.py         # typed Match + MatchPayload dataclasses; format_match_summary()
-  templates.py       # TemplateSpec, TemplateRegistry, load_template_registry() (registry abstracted)
-  imaging.py         # low-level: load/convert (BGR/RGB), pad, rotate-with-expand, resize helpers
+  templates.py       # TemplateSpec, TemplateRegistry, load_template_registry(), config_for_spec() (sole registry->config builder)
+  imaging.py         # low-level: load/convert (BGR/RGB), pad, rotate-with-expand, resize, crop_border (template margin)
   segmentation.py    # Segmenter protocol; ClassicalSegmenter (HSV/threshold/auto); optional RembgSegmenter
-  geometry.py        # grid registration (cell centres w/ crop offsets, non-uniform aspect), px<->cell, core_side->scale
+  geometry.py        # grid registration (cell centres on the already-cropped template, non-uniform aspect), px<->cell, core_side->scale
   normalize.py       # piece-normalization front-end (bake-off Method Z=Zolver turning-angle [MIT,
                      #   front-runner] vs Method R=Harris+best-rect [reimpl]): mask-derived clean
                      #   boundary -> 4 core corners -> deskew + scale + orientation + per-side
@@ -83,8 +83,8 @@ wcmbot/
     representation.py# Representation protocol: image -> correlation "field" (binary / grayscale-CCOEFF / edges)
     backend.py       # CorrelationBackend protocol: (field, pattern, mask) -> score map; OpenCV + Torch impls
     search.py        # single-pass search: position × 4 cardinals × tight scale/tilt refine; grid scoring (bake-off D1–D4); rank/dedup
-  pipeline.py        # find_piece_in_template[_bgr]() orchestration: segment → normalize → search → MatchPayload
-  multipiece.py      # piece separation (bake-off: contours vs distance-transform/watershed) + cosmetic ordering + iter_multipiece_payloads()
+  pipeline.py        # find_piece_in_template[_bgr]() orchestration: load+border-crop template → segment → normalize → search → MatchPayload
+  multipiece.py      # piece separation (bake-off) + iter_multipiece_payloads() — SOLE owner of multipiece crop+solve (in-mem BGR, no temp files)
   viz.py             # grid overlay, piece overlay, diagnostic panels, multipiece overview (UI-agnostic)
   app/
     __init__.py
@@ -117,8 +117,11 @@ tests/
   diagnostics consume `piece_rgb`/`piece_mask` for overlays and treat `*_field` as opaque, so a
   representation swap doesn't break the panels.)
 - **`MatcherConfig`** (slimmed, `frozen=True, slots=True`): grid `(cols, rows)`, **`crop_x`/
-  `crop_y`** (re-scoped to grid-registration border offsets, consumed by `geometry.py` — *not*
-  the legacy template-border-crop preprocessing), `scale_window`, `rotations`, `tilt_*`,
+  `crop_y`** (a **symmetric template-border crop**, px per side — the grass template's
+  non-puzzle frame, e.g. 5/7; applied **once at template load** by `imaging.crop_border` in
+  `pipeline`, before the correlation field, stored RGB, and grid registration, so it is baked
+  into the cropped template and never threads through downstream as a parameter; `geometry`
+  registers on the already-cropped image at origin 0; `sample_puzzle` = 0/0), `scale_window`, `rotations`, `tilt_*`,
   `top_match_count`, `grid_center_weight`, `engine`/`representation`/`backend` (`Literal`-typed
   closed enums), `torch_device`, `segmentation` (`SegmentationConfig`), `infer_knobs`.
   Segmentation is overridden **only** through flat `seg_`-prefixed keys (a single override
@@ -147,6 +150,25 @@ tests/
   auto_align=False, infer_knobs=None, template_rotation=None, matcher_config=None) -> MatchPayload`
   plus `find_piece_in_template_bgr(...)`, `build_matcher_config(overrides)`,
   `render_primary_views(payload, idx)`, `format_match_summary(...)`.
+
+### Ownership boundaries (single source of truth — so parallel agents don't re-duplicate)
+
+Each piece of logic lives in exactly one place; consumers call it, never re-implement it.
+
+- **Multipiece crop + per-piece solve** → `multipiece.iter_multipiece_payloads` only. It crops
+  each region from the in-memory BGR array and solves via `find_piece_in_template_bgr` (no
+  temp-file round-trips). The pad constants (`PAD_FRACTION`/`PAD_MIN_PX`) and the future
+  min-area/clustering thresholds are defined once here (starting references; Wave-1 D may
+  re-derive or promote to `MatcherConfig`). The harness/tests/app **consume** it; the harness
+  owns only the set-match *scorer* (`set_match_count`).
+- **Registry → `MatcherConfig`** → `templates.config_for_spec(spec)` only (the `{rows, cols,
+  crop_x, crop_y, **overrides}` merge). App, harness, and gate all call it.
+- **Image IO + colour conversion** → `imaging.py` (`load_bgr`, `to_bgr`, `rgb_to_bgr`,
+  `crop_border`, …). No `PIL.Image.open(...).convert(...)` + `cv2.cvtColor(np.array(...))`
+  detours in `eval/` or `tests/`.
+- **Template-border crop** → `imaging.crop_border`, called once in `pipeline` at template load.
+- **Viz constants** (grid margin, overlay alpha) stay as named module constants in `viz.py`
+  (presentation, *not* `MatcherConfig`); Wave-3 callbacks reuse the names, never re-hardcode.
 
 ## Reference solvers — techniques we borrow
 
@@ -274,8 +296,10 @@ size the corner/turning-angle work to that evidence rather than gold-plating it.
   `tmp/matching_score_table.csv` never existed in the repo) — it is regenerated, not ported, and
   records 20/20 singles exact, `many_pieces` 24/25, `difficult_multipiece` 24/28 by set-match.
 - **Rewrite cleanly, reusing only the math:** the core-side ≈ one-cell relation the front-end
-  uses for scale; grid-overlay label geometry and piece-overlay alpha compositing in `viz.py`
-  (fiddly — reuse the logic, retype it).
+  uses for scale; the **symmetric template-border crop** (kept as `imaging.crop_border` — the
+  legacy slice `t[cy:h-cy, cx:w-cx]` is correctness-relevant for the bordered grass template);
+  grid-overlay label geometry and piece-overlay alpha compositing in `viz.py` (fiddly — reuse the
+  logic, retype it).
 - **NOT grandfathered — open for redesign (old values are starting references only):** the
   grid-proximity weight (`0.03` → bake-off axis D); the multipiece row-clustering threshold
   (`median(h)*0.6` → ordering only, now cosmetic) and the min-area threshold (Wave-1-derived from
@@ -309,6 +333,36 @@ size the corner/turning-angle work to that evidence rather than gold-plating it.
 - **One override channel:** config overrides are a flat dict with `seg_`-prefixed segmentation
   keys; unknown keys raise. No env-var or legacy-key tolerance, no dict-or-dataclass dual paths.
 
+## Development workflow (per phase)
+
+Each wave runs as a tight loop; the gate is green at every commit and `reimplementation_plan.md`
+is the single living source of truth.
+
+1. **Fix contracts first.** Freeze the interfaces the phase touches (dataclasses / protocols /
+   config / ownership boundaries) before any parallel work. Parallel agents start only once the
+   contracts are stable.
+2. **Implement.** Make the changes — optionally fan out to parallel subagents, each owning one
+   module and coding against the fixed contracts + synthetic fixtures.
+3. **Checkpoint commit.** Commit once the gate is green: `ruff format && ruff check`, `pytest`,
+   and `python -m eval.harness` runs end-to-end. Commit on `rebuild`; don't push yet.
+4. **Review the committed diff (in the background).** Launch the review subagents — **(i) an
+   inertia/duplication review** (logic + naming copied from `old/`, repeated code that should be
+   owned in one place, magic/duplicated/grandfathered constants) and **(ii) a correctness review**
+   (`/code-review` or a fresh-eyes agent). Describe the *categories* of smell, not pre-suspected
+   instances, so the pass is unbiased; rotate the model/agent occasionally for fresh eyes. Draft
+   the plan-doc update while they run.
+5. **Apply feedback → further changes.** Fold findings into the contracts/code; re-run the gate.
+   Contract-shaping (P1) findings must land before any downstream parallel work.
+6. **Commit & push.** A second commit captures the review fixes (so history shows the review's
+   effect), then push `rebuild`.
+7. **Update the plan doc.** Fold contract/decision changes into the plan **body** (not a side
+   changelog) and refresh the short Progress tracker. The originally-approved plan lives in the
+   Claude plans store; this doc is the living source of truth.
+8. **Report at end of phase & pause.** Summarize what shipped, gate numbers
+   (singles/multipiece/knobs/margin), decisions + deleted alternatives, and open risks — then
+   **stop for user sign-off before the next phase**, especially before spawning the next wave's
+   parallel agents.
+
 ## Parallelization plan (subagent waves)
 
 Contracts above are fixed in Wave 0 so later waves run against stable interfaces.
@@ -321,11 +375,14 @@ Contracts above are fixed in Wave 0 so later waves run against stable interfaces
 - **Wave 1 — Independent modules (parallel agents):**
   - A: `segmentation.py` — clean mask (threshold/HSV + medianBlur + close-to-link-edges +
     largest-component + contour-smooth) + **mask-derived boundary** helper + optional rembg + tests.
-  - B: `geometry.py` (grid registration: cell centres w/ crop offsets + non-uniform aspect,
-    px<->cell, `core_side_to_scale`) + tests.
-  - C: `viz.py` (overlays, diagnostics, overview) + tests.
+  - B: `geometry.py` (grid registration: cell centres on the already-cropped template +
+    non-uniform aspect, px<->cell, `core_side_to_scale`) + tests.
+  - C: `viz.py` (overlays, diagnostics, overview) + tests. Viz constants stay module-level.
   - D: `multipiece.py` — piece separation **bake-off** (contours vs distance-transform/watershed
-    for crowded `difficult_multipiece`) + cosmetic ordering + **set-match scorer** in the harness.
+    for crowded `difficult_multipiece`); the crop+solve loop already lives in
+    `iter_multipiece_payloads` (the sole owner — consumers call it), so D implements only
+    `find_multipiece_regions` + cosmetic ordering. Pad/min-area thresholds stay single-sourced
+    in `multipiece.py`. The **set-match scorer** stays in the harness.
   - E: `normalize.py` — corner/contour front-end. Prototype **Method Z** (Zolver turning-angle,
     MIT) and **Method R** (Harris+best-rect, reimplemented) behind one interface; corners →
     deskew/`core_side_px`/orientation + per-side flat/tab/hole → knobs. Tests vs the 20 singles' known knobs.
@@ -397,7 +454,7 @@ Contracts above are fixed in Wave 0 so later waves run against stable interfaces
 ## Progress
 
 **Wave 0 — DONE** (branch `rebuild`, pushed to `origin/rebuild`; ruff clean, `pytest` =
-13 passed / 22 xfailed, harness runs end-to-end against stubs):
+15 passed / 22 xfailed, harness runs end-to-end against stubs):
 
 - **Branch + migration:** `rebuild` cut from `copilot/add-ai-matching-method`; legacy code
   `git mv`'d into `old/` (history preserved; imports intentionally broken; not run, ruff-excluded).
@@ -408,8 +465,8 @@ Contracts above are fixed in Wave 0 so later waves run against stable interfaces
   `imaging`, and Protocol stubs for every module + `eval/harness.py` + `tests/test_contracts.py`
   (live) + `tests/test_functional.py` (the gate, xfail until Wave 2).
 - **Attribution:** README Acknowledgments added (Zolver MIT, ralbertazzi write-up).
-- **Inertia review done and folded into the contracts** (read-only audit of the scaffold +
-  `eval/harness.py` + port-vs-rewrite choices):
+- **Inertia review pass 1 — folded into the contracts** (audit of the scaffold + `eval/harness.py`
+  + port-vs-rewrite choices):
   - Collapsed the `build_matcher_config` segmentation dual-path to the single flat `seg_` channel.
   - Dropped per-candidate `knobs_x`/`knobs_y` from `Match` (knobs are per-piece → `MatchPayload`).
   - Added `PieceNorm.core_side_px` and demoted `PieceNorm.scale` to a relative placeholder (the
@@ -419,6 +476,21 @@ Contracts above are fixed in Wave 0 so later waves run against stable interfaces
   - Modernized all typing to PEP 585/604 + `Literal` enums + `slots=True`, enforced by ruff
     `lint.select = ["E","F","I","UP","B"]`; removed the smuggled `min_area_frac` constant;
     registered the `e2e` pytest marker.
+- **Inertia review pass 2 (duplication) — folded in:**
+  - Multipiece crop+solve de-duplicated: the loop (was copied verbatim in the harness *and* the
+    gate test, with a hardcoded pad + temp-PNG disk IO) now lives only in
+    `multipiece.iter_multipiece_payloads` (in-memory BGR + `find_piece_in_template_bgr`); the harness
+    and test consume it. Pad constants (`PAD_FRACTION`/`PAD_MIN_PX`) defined once there.
+  - `templates.config_for_spec()` is now the sole registry→`MatcherConfig` builder; image loading
+    goes through `imaging.load_bgr` (no `PIL.Image`/`cvtColor` detours).
+  - **Template-border crop decided:** `crop_x`/`crop_y` are a symmetric crop applied once at load
+    by `imaging.crop_border` (the grass template's 5/7-px non-puzzle frame), baked into the cropped
+    template — *not* a geometry-only offset. Contracts/docstrings reconciled across config/imaging/
+    geometry/plan (resolves the pass-3 P1 consistency flag).
+- **Inertia review pass 3 (unbiased, no pre-supplied instances) — clean bill:** no code
+  duplication; typing/contract hygiene uniformly modern; prior fixes held. Only actionable item
+  (`eval/__init__.py` overselling the baseline comparison) fixed; the crop P1 it raised was the
+  plan/code wording lag now reconciled above.
 
 **Next: Wave 1** — the five parallel module agents (A segmentation, B geometry, C viz,
 D multipiece, E normalize) against the now-stable contracts.
