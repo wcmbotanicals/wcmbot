@@ -29,6 +29,10 @@ dev = ["ruff", "pytest", "playwright", "pytest-playwright", "versioneer[toml]", 
 gpu = ["rembg[gpu]", "torch", "vismatch"]
 ai = ["vismatch"]
 
+[tool.ruff]
+# old/ is reference-only (not run, not linted); _version.py is generated.
+extend-exclude = ["old", "tmp", "puzzle", "wcmbot/_version.py", "versioneer.py"]
+
 [tool.versioneer]
 VCS = "git"
 style = "pep440"

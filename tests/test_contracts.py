@@ -1,0 +1,149 @@
+"""Unit tests for the implemented Wave-0 contracts (config / templates / imaging
+/ payload). These must stay green throughout the rebuild — they pin the
+interfaces the parallel waves build against."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from wcmbot import (
+    MatcherConfig,
+    SegmentationConfig,
+    build_matcher_config,
+    format_match_summary,
+    load_template_registry,
+)
+from wcmbot.config import COLS, ROWS
+from wcmbot.imaging import rotate_expand, rotate_quadrant, to_bgr
+from wcmbot.payload import Match, MatchPayload
+
+
+# --- config ---------------------------------------------------------------- #
+def test_default_config_grid():
+    cfg = build_matcher_config()
+    assert (cfg.cols, cfg.rows) == (COLS, ROWS)
+    assert isinstance(cfg.segmentation, SegmentationConfig)
+    assert cfg.segmentation.mode == "auto"
+
+
+def test_config_top_override():
+    cfg = build_matcher_config({"rows": 28, "cols": 36, "crop_x": 5, "crop_y": 7})
+    assert (cfg.crop_x, cfg.crop_y) == (5, 7)
+
+
+def test_config_seg_flat_routing():
+    cfg = build_matcher_config(
+        {"seg_mode": "hsv", "seg_hsv_ranges": [[[35, 30, 30], [90, 255, 255]]]}
+    )
+    assert cfg.segmentation.mode == "hsv"
+    assert cfg.segmentation.hsv_ranges == [[[35, 30, 30], [90, 255, 255]]]
+
+
+def test_config_unknown_key_raises():
+    with pytest.raises(ValueError, match="Unknown matcher override"):
+        build_matcher_config({"coarse_factor": 0.5})  # dropped legacy key
+
+
+def test_config_unknown_seg_key_raises():
+    with pytest.raises(ValueError, match="Unknown segmentation override"):
+        build_matcher_config({"seg_bogus": 1})
+
+
+def test_config_is_frozen():
+    cfg = build_matcher_config()
+    with pytest.raises(Exception):
+        cfg.cols = 99  # type: ignore[misc]
+    assert isinstance(cfg, MatcherConfig)
+
+
+# --- templates ------------------------------------------------------------- #
+def test_registry_loads_both_templates():
+    reg = load_template_registry()
+    assert {"sample_puzzle", "grass_puzzle"} <= set(reg.templates)
+    grass = reg.get("grass_puzzle")
+    assert (grass.rows, grass.cols) == (28, 36)
+    assert (grass.crop_x, grass.crop_y) == (5, 7)
+    # overrides must be valid against the slimmed config schema
+    build_matcher_config(
+        {"rows": grass.rows, "cols": grass.cols, **grass.matcher_overrides}
+    )
+
+
+# --- imaging --------------------------------------------------------------- #
+def test_rotate_quadrant_dims():
+    img = np.zeros((10, 20, 3), dtype=np.uint8)
+    assert rotate_quadrant(img, 0).shape == (10, 20, 3)
+    assert rotate_quadrant(img, 90).shape == (20, 10, 3)
+    assert rotate_quadrant(img, 180).shape == (10, 20, 3)
+    assert rotate_quadrant(img, 270).shape == (20, 10, 3)
+
+
+def test_rotate_quadrant_rejects_non_quadrant():
+    with pytest.raises(ValueError):
+        rotate_quadrant(np.zeros((4, 4, 3), np.uint8), 45)
+
+
+def test_rotate_expand_grows_canvas():
+    img = np.full((10, 10, 3), 255, dtype=np.uint8)
+    out = rotate_expand(img, 45)
+    assert out.shape[0] >= 10 and out.shape[1] >= 10
+
+
+def test_to_bgr_channels():
+    assert to_bgr(np.zeros((4, 4), np.uint8)).shape == (4, 4, 3)
+    assert to_bgr(np.zeros((4, 4, 4), np.uint8)).shape == (4, 4, 3)
+    assert to_bgr(np.zeros((4, 4, 3), np.uint8)).shape == (4, 4, 3)
+
+
+# --- payload --------------------------------------------------------------- #
+def _match(**kw) -> Match:
+    base = dict(
+        score=0.8,
+        score_raw=0.82,
+        grid_score=0.7,
+        rot=90,
+        scale=1.0,
+        knobs_x=1,
+        knobs_y=1,
+        tl=(0, 0),
+        br=(10, 10),
+        center=(5.0, 5.0),
+        row=7,
+        col=25,
+    )
+    base.update(kw)
+    return Match(**base)
+
+
+def test_format_match_summary():
+    payload = MatchPayload(
+        template_rgb=np.zeros((4, 4, 3), np.uint8),
+        template_field=np.zeros((4, 4), np.uint8),
+        piece_rgb=np.zeros((4, 4, 3), np.uint8),
+        piece_mask=np.zeros((4, 4), np.uint8),
+        piece_field=np.zeros((4, 4), np.uint8),
+        matches=[_match()],
+        template_shape=(4, 4),
+        knobs_x=1,
+        knobs_y=1,
+        knobs_inferred=True,
+        auto_align_deg=2.5,
+    )
+    summary = format_match_summary(payload, 0)
+    assert "row 7, col 25" in summary
+    assert "Tabs inferred: 1 x 1" in summary
+    assert "Auto-align" in summary
+
+
+def test_format_match_summary_no_matches():
+    payload = MatchPayload(
+        template_rgb=np.zeros((1, 1, 3), np.uint8),
+        template_field=np.zeros((1, 1), np.uint8),
+        piece_rgb=np.zeros((1, 1, 3), np.uint8),
+        piece_mask=np.zeros((1, 1), np.uint8),
+        piece_field=np.zeros((1, 1), np.uint8),
+        matches=[],
+        template_shape=(1, 1),
+    )
+    assert format_match_summary(payload, 0) == "No matches available."
