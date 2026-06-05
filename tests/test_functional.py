@@ -47,9 +47,9 @@ def test_single_piece_exact(case: SingleCase):
         payload = find_piece_in_template(
             piece_image_path=piece_path,
             template_image_path=os.fspath(spec.template_path),
-            knobs_x=None,
-            knobs_y=None,
-            infer_knobs=True,
+            tabs_x=None,
+            tabs_y=None,
+            infer_tabs=True,
             auto_align=True,
             matcher_config=config_for(case.template_id),
         )
@@ -58,9 +58,9 @@ def test_single_piece_exact(case: SingleCase):
 
     assert payload.matches, f"no matches for {case.piece}"
     top = payload.matches[0]
-    assert payload.knobs_inferred, f"knob inference off for {case.piece}"
-    assert payload.knobs_x == case.knobs_x, f"knobs_x mismatch for {case.piece}"
-    assert payload.knobs_y == case.knobs_y, f"knobs_y mismatch for {case.piece}"
+    assert payload.tabs_inferred, f"tab inference off for {case.piece}"
+    assert payload.tabs_x == case.tabs_x, f"tabs_x mismatch for {case.piece}"
+    assert payload.tabs_y == case.tabs_y, f"tabs_y mismatch for {case.piece}"
     assert top.rot == case.rot, f"rotation mismatch for {case.piece}"
     assert top.row == case.row, f"row mismatch for {case.piece}"
     assert top.col == case.col, f"col mismatch for {case.piece}"

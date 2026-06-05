@@ -51,9 +51,13 @@ class MatcherConfig:
     # --- grid registration ---
     cols: int = COLS
     rows: int = ROWS
-    crop_x: int = 0  # grid-registration border offset (px), used by geometry
+    # symmetric template-border crop (px/side); consumed by imaging.crop_border at
+    # template load — geometry registers on the already-cropped image, never sees it.
+    crop_x: int = 0
     crop_y: int = 0
-    # --- search (tight, deterministic; front-end supplies scale/tilt/knobs) ---
+    # --- search (tight, deterministic; front-end supplies scale/tilt/tabs) ---
+    # (0.92, 1.08) is the legacy ±8% sweep as a STARTING REFERENCE only; Wave-2 sizes
+    # the refine window to the corner-derived scale's measured error, not this default.
     scale_window: tuple[float, float] = (0.92, 1.08)  # ± refine around est scale
     rotations: tuple[int, ...] = (0, 90, 180, 270)
     tilt_degrees: float = 0.0  # ± tilt search range (0 = rely on deskew)
@@ -66,7 +70,7 @@ class MatcherConfig:
     backend: BackendName = "opencv"
     torch_device: str | None = None
     # --- behaviour ---
-    infer_knobs: bool = True
+    infer_tabs: bool = True
     segmentation: SegmentationConfig = field(default_factory=SegmentationConfig)
 
 

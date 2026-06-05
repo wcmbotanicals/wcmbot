@@ -53,5 +53,9 @@ versionfile_build = "wcmbot/_version.py"
 tag_prefix = "v"
 parentdir_prefix = "wcmbot-"
 
-[tool.setuptools]
-packages = ["wcmbot"]
+# Discover subpackages (wcmbot.matching / app / cli) — an explicit ["wcmbot"]
+# list silently drops them from installs. The dependency pruning
+# (Pillow/plotly/onnxruntime/vismatch; rembg+torch -> optional extras) is the
+# Wave-3 pyproject rewrite.
+[tool.setuptools.packages.find]
+include = ["wcmbot*"]

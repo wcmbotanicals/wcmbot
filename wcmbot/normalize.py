@@ -1,33 +1,48 @@
 """Piece-normalization front-end (corner/contour based).
 
-**Wave-0 contract (Wave-1 agent E prototypes both methods; Wave-2 ships ONE).**
+**Wave-1 (agent E) — both methods prototyped behind one interface; Wave-2 ships
+ONE.** This is the principled replacement for the legacy heuristic deskew/scale/
+tab estimation. From a *clean mask-derived boundary* (see
+``segmentation.mask_boundary``) we recover 4 core corners and per-side
+flat/tab/hole types, which deterministically yield:
+  - ``deskew_deg``   (replaces Hough auto-align) — the small in-plane tilt
+  - ``core_side_px`` (registration-free core side; -> scale via geometry)
+  - cardinal orientation hint
+  - ``tabs_x``/``tabs_y``
 
-This is the principled replacement for the legacy heuristic deskew/scale/knob
-estimation. From a *clean mask-derived boundary* (see ``segmentation.mask_boundary``)
-we recover 4 core corners and per-side flat/tab/hole types, which deterministically
-yield:
-  - ``deskew_deg``   (replaces Hough auto-align)
-  - ``scale``        (core side ≈ one grid cell -> collapses the scale sweep)
-  - cardinal orientation
-  - ``knobs_x``/``knobs_y``  (non-flat side count: left+right vs top+bottom)
+**Tab counting (operative definition, from the frozen ground truth + legacy scale
+model):** a tab is an *outward* protrusion that extends the piece bounding box.
+``tabs_x`` is the number of tab sides among {left, right}; ``tabs_y`` among
+{top, bottom}. Holes (inward) and flats count as 0 — that is why an interior piece
+can be (0,0) (all-hole) or (2,2) (all-tab). This matches the legacy fill-ratio
+behaviour (more protruding tabs => lower fill => higher count).
 
 Bake-off (one interface, two methods):
-  - **Method Z** — Zolver turning-angle signature (MIT; front-runner). If its
-    code is adapted, retain Zolver's MIT notice in this file's header and credit
-    it in README. Study copy: ``tmp/Zolver-master/Img/filters.py``.
+  - **Method Z** — turning-angle signature. The idea (curvature peaks on the
+    clean contour locate the 4 sharp core corners; smooth tabs/holes spread their
+    curvature and do not) is adapted from Zolver
+    (``Img/filters.py::my_find_corner_signature``), **MIT-licensed** — see the
+    Acknowledgments in README. Reimplemented here from the algorithm, not copied.
   - **Method R** — Harris + best-fitting-rectangle, **reimplemented** from the
-    public write-up (the repo has no license — copy NO code). Study copy:
-    ``tmp/jigsaw-puzzle-solver-master/side_extractor.py``.
+    public ralbertazzi write-up (the repo has no license — copy NO code).
 
-``confidence`` is for diagnostics/validation ONLY — never a runtime fallback
-switch (no-fallbacks directive).
+``side_profiles`` is ordered ``[top, right, bottom, left]``. ``confidence`` is for
+diagnostics/validation ONLY — never a runtime fallback switch (no-fallbacks
+directive).
 """
+
+# Attribution: Method Z's turning-angle cornering follows the approach of Zolver
+# (https://github.com/Kawaboongawa/Zolver), MIT License, © the Zolver authors. The
+# algorithm is reimplemented here from that approach; no Zolver source code is
+# copied or vendored. MIT is compatible with this project's GPL-3.0 license.
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 from typing import Literal, Protocol, runtime_checkable
 
+import cv2
 import numpy as np
 
 from .config import MatcherConfig
@@ -35,8 +50,14 @@ from .config import MatcherConfig
 # Per-side classification labels (closed set).
 SideType = Literal["flat", "tab", "hole"]
 FLAT: SideType = "flat"
-TAB: SideType = "tab"  # outward knob (HEAD in Zolver terms)
+TAB: SideType = "tab"  # outward tab (HEAD in Zolver terms)
 HOLE: SideType = "hole"  # inward indent
+
+# A side deviates this fraction of the core side or more to count as tab/hole;
+# below it the side is flat. Wave-1 reference (clean tabs are ~0.2-0.4 of a side).
+_FLAT_DEVIATION_FRAC = 0.10
+# Contour resampling resolution for the turning-angle signature.
+_RESAMPLE_N = 480
 
 
 @dataclass(slots=True)
@@ -48,14 +69,15 @@ class PieceNorm:
     piece→template scale is **not** computable here (it needs the template cell
     size), so Wave-2 search converts ``core_side_px`` via
     :func:`geometry.core_side_to_scale`; ``scale`` is only a relative placeholder.
+    ``side_profiles`` is ordered ``[top, right, bottom, left]``.
     """
 
     deskew_deg: float
     core_side_px: float  # measured core side length (px); registration-free
-    knobs_x: int | None
-    knobs_y: int | None
-    core_corners: np.ndarray  # (4, 2) float, ordered
-    side_profiles: list[SideType]  # length-4: FLAT/TAB/HOLE per side
+    tabs_x: int | None
+    tabs_y: int | None
+    core_corners: np.ndarray  # (4, 2) float, ordered TL, TR, BR, BL
+    side_profiles: list[SideType]  # [top, right, bottom, left]
     scale: float = 1.0  # relative placeholder; absolute via core_side_to_scale
     confidence: float = 0.0  # diagnostics only — NOT a fallback switch
     orientation_deg: int = 0  # cardinal orientation estimate (0/90/180/270)
@@ -68,33 +90,243 @@ class PieceNormalizer(Protocol):
     ) -> PieceNorm: ...
 
 
-class TurningAngleNormalizer:
-    """Method Z — Zolver turning-angle signature (MIT, front-runner).
+# --------------------------------------------------------------------------- #
+# shared contour / geometry helpers
+# --------------------------------------------------------------------------- #
+def _largest_contour(mask: np.ndarray) -> np.ndarray:
+    """External contour (CHAIN_APPROX_NONE) of the largest component, as (M, 2)."""
+    mask255 = (mask > 0).astype(np.uint8) * 255
+    contours, _ = cv2.findContours(mask255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not contours:
+        raise ValueError("normalize: empty mask (no contour)")
+    cnt = max(contours, key=cv2.contourArea)
+    return cnt.reshape(-1, 2).astype(np.float64)
 
-    TODO(Wave 1 E): clean external contour -> heading atan2(-dy,dx) -> unwrap ->
-    diff -> box-smooth [0.33]*5 then Gaussian (sweep sigma until no side
-    UNDEFINED) -> peak detection on signature & its negative -> pick 4
-    spacing-valid corners scored by chord distance -> per-side BORDER/HOLE/HEAD
-    by peak count. Retain Zolver's MIT notice here if code is adapted.
-    """
+
+def _resample_closed(poly: np.ndarray, n: int) -> np.ndarray:
+    """Resample a closed polyline to ``n`` arc-length-equidistant points."""
+    closed = np.vstack([poly, poly[:1]])
+    seg = np.linalg.norm(np.diff(closed, axis=0), axis=1)
+    cum = np.concatenate([[0.0], np.cumsum(seg)])
+    total = cum[-1]
+    if total <= 0:
+        raise ValueError("normalize: degenerate contour")
+    targets = np.linspace(0.0, total, n, endpoint=False)
+    xs = np.interp(targets, cum, closed[:, 0])
+    ys = np.interp(targets, cum, closed[:, 1])
+    return np.stack([xs, ys], axis=1)
+
+
+def _wrap_smooth(x: np.ndarray, sigma: float) -> np.ndarray:
+    """Gaussian smooth a periodic 1-D signal (wrap-around)."""
+    radius = max(1, int(3 * sigma))
+    k = np.arange(-radius, radius + 1)
+    g = np.exp(-(k**2) / (2 * sigma**2))
+    g /= g.sum()
+    padded = np.concatenate([x[-radius:], x, x[:radius]])
+    return np.convolve(padded, g, mode="valid")
+
+
+def _order_quad(corners: np.ndarray) -> np.ndarray:
+    """Order 4 points as TL, TR, BR, BL (clockwise from top-left)."""
+    c = corners[np.argsort(np.arctan2(*(corners - corners.mean(0)).T[::-1]))]
+    # rotate so the first point is the top-left-most (min x+y)
+    start = int(np.argmin(c[:, 0] + c[:, 1]))
+    c = np.roll(c, -start, axis=0)
+    # ensure clockwise (TL, TR, BR, BL): TR should be to the right of TL
+    if c[1, 0] < c[-1, 0]:
+        c = c[[0, 3, 2, 1]]
+    return c
+
+
+def _polygon_area(pts: np.ndarray) -> float:
+    x, y = pts[:, 0], pts[:, 1]
+    return float(0.5 * abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
+
+
+def _rectangularness(quad: np.ndarray) -> float:
+    """1.0 for a perfect rectangle, decaying as corner angles leave 90°."""
+    score = 0.0
+    for i in range(4):
+        a = quad[(i - 1) % 4] - quad[i]
+        b = quad[(i + 1) % 4] - quad[i]
+        cos = abs(np.dot(a, b)) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9)
+        score += cos  # 0 when perpendicular
+    return float(np.exp(-score))  # 1.0 when all four are right angles
+
+
+def _deskew_from_quad(quad: np.ndarray) -> float:
+    """In-plane tilt (deg) of the top edge, wrapped to (-45, 45]."""
+    top = quad[1] - quad[0]
+    angle = float(np.degrees(np.arctan2(top[1], top[0])))
+    return ((angle + 45.0) % 90.0) - 45.0
+
+
+def _core_side_px(quad: np.ndarray) -> float:
+    sides = [np.linalg.norm(quad[(i + 1) % 4] - quad[i]) for i in range(4)]
+    return float(np.mean(sides))
+
+
+def _corner_indices(contour: np.ndarray, quad: np.ndarray) -> list[int]:
+    """Index in ``contour`` of the nearest point to each ordered quad corner."""
+    return [int(np.argmin(np.linalg.norm(contour - c, axis=1))) for c in quad]
+
+
+def _arc_between(contour: np.ndarray, i: int, j: int) -> np.ndarray:
+    """The shorter forward arc of the closed contour between indices i and j
+    (a single side spans far less than half the perimeter, even with a tab)."""
+    n = len(contour)
+    if (j - i) % n > (i - j) % n:
+        i, j = j, i
+    if i <= j:
+        return contour[i : j + 1]
+    return np.vstack([contour[i:], contour[: j + 1]])
+
+
+def _classify_arc(
+    arc: np.ndarray, a: np.ndarray, b: np.ndarray, centroid: np.ndarray, core: float
+) -> SideType:
+    """Classify a single side's boundary arc as flat/tab/hole by its signed
+    deviation from the chord a→b (outward = away from the centroid => TAB;
+    inward => HOLE). ``arc`` already contains only this side's points."""
+    u = b - a
+    length = np.linalg.norm(u)
+    if length < 1e-6:
+        return FLAT
+    u = u / length
+    rel = arc - a
+    dev = u[0] * rel[:, 1] - u[1] * rel[:, 0]  # signed 2-D cross product
+    dev_centroid = u[0] * (centroid[1] - a[1]) - u[1] * (centroid[0] - a[0])
+    outward = -np.sign(dev_centroid) * dev  # +ve points bulge away from centroid
+    max_out, max_in = float(outward.max()), float(-outward.min())
+    if max(max_out, max_in) < _FLAT_DEVIATION_FRAC * core:
+        return FLAT
+    return TAB if max_out >= max_in else HOLE
+
+
+def _assemble_norm(contour: np.ndarray, corners: np.ndarray) -> PieceNorm:
+    """Shared back end: order corners, classify the 4 sides, derive deskew/scale/
+    tabs. Used by both Method Z and Method R after they locate the 4 corners."""
+    quad = _order_quad(corners)
+    centroid = contour.mean(axis=0)
+    core = _core_side_px(quad)
+    idxs = _corner_indices(contour, quad)
+
+    # side i runs corner[i] -> corner[i+1]; order is TL->TR (top), TR->BR (right),
+    # BR->BL (bottom), BL->TL (left). Each side is classified on its own arc.
+    side_profiles = [
+        _classify_arc(
+            _arc_between(contour, idxs[i], idxs[(i + 1) % 4]),
+            quad[i],
+            quad[(i + 1) % 4],
+            centroid,
+            core,
+        )
+        for i in range(4)
+    ]
+    top, right, bottom, left = side_profiles
+
+    tabs_y = int(top == TAB) + int(bottom == TAB)  # vertical-axis tabs
+    tabs_x = int(left == TAB) + int(right == TAB)  # horizontal-axis tabs
+
+    deskew = _deskew_from_quad(quad)
+    confidence = _rectangularness(quad)
+    return PieceNorm(
+        deskew_deg=deskew,
+        core_side_px=core,
+        tabs_x=tabs_x,
+        tabs_y=tabs_y,
+        core_corners=quad,
+        side_profiles=side_profiles,
+        scale=1.0,
+        confidence=confidence,
+        orientation_deg=0,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Method Z — turning-angle signature (adapted idea from Zolver, MIT)
+# --------------------------------------------------------------------------- #
+def _turning_corners(contour: np.ndarray) -> np.ndarray:
+    """Locate 4 sharp convex corners as the dominant, well-separated peaks of the
+    turning-angle signature. Smooth tabs/holes spread their curvature and lose to
+    the concentrated 90° core corners."""
+    poly = _resample_closed(contour, _RESAMPLE_N)
+    n = len(poly)
+    step = max(1, n // 60)  # heading over a small window to suppress pixel noise
+    fwd = np.roll(poly, -step, axis=0) - poly
+    heading = np.unwrap(np.arctan2(fwd[:, 1], fwd[:, 0]))
+    turn = np.diff(heading, append=heading[:1] + 2 * np.pi * np.sign(heading[-1]))
+    turn = _wrap_smooth(turn, sigma=max(2.0, n / 120.0))
+    if turn.sum() < 0:  # make convex corners positive regardless of winding
+        turn = -turn
+
+    min_sep = n // 8
+    picked: list[int] = []
+    for idx in np.argsort(turn)[::-1]:
+        if turn[idx] <= 0:
+            break
+        if all(min(abs(idx - j), n - abs(idx - j)) >= min_sep for j in picked):
+            picked.append(int(idx))
+        if len(picked) == 4:
+            break
+    if len(picked) < 4:
+        raise ValueError("Method Z: could not locate 4 corners")
+    return poly[sorted(picked)]
+
+
+class TurningAngleNormalizer:
+    """Method Z — turning-angle signature (front-runner; idea from Zolver, MIT)."""
 
     def normalize(
         self, piece_bgr: np.ndarray, mask: np.ndarray, cfg: MatcherConfig
     ) -> PieceNorm:
-        raise NotImplementedError("Wave 1 E: TurningAngleNormalizer (Method Z)")
+        contour = _largest_contour(mask)
+        corners = _turning_corners(contour)
+        return _assemble_norm(contour, corners)
+
+
+# --------------------------------------------------------------------------- #
+# Method R — Harris corners + best-fitting rectangle (reimplemented)
+# --------------------------------------------------------------------------- #
+def _harris_candidates(mask: np.ndarray, max_pts: int = 12) -> np.ndarray:
+    """Cluster Harris responses on the binary mask into discrete corner points."""
+    m = (mask > 0).astype(np.float32)
+    resp = cv2.cornerHarris(m, blockSize=5, ksize=3, k=0.04)
+    strong = (resp > 0.1 * resp.max()).astype(np.uint8)
+    n, _, _, centroids = cv2.connectedComponentsWithStats(strong, connectivity=8)
+    pts = centroids[1:]  # drop background centroid
+    if len(pts) <= max_pts:
+        return pts
+    # keep the strongest clusters by peak response
+    strengths = [resp[int(round(y)), int(round(x))] for x, y in pts]
+    order = np.argsort(strengths)[::-1][:max_pts]
+    return pts[order]
+
+
+def _best_rect(points: np.ndarray) -> np.ndarray:
+    """Pick the 4 points maximising area × rectangularness — the outermost convex
+    corners form the largest near-right-angled quad (tabs sit between corners)."""
+    if len(points) < 4:
+        raise ValueError("Method R: fewer than 4 corner candidates")
+    best_quad, best_score = None, -1.0
+    for combo in itertools.combinations(range(len(points)), 4):
+        quad = _order_quad(points[list(combo)])
+        score = _polygon_area(quad) * _rectangularness(quad)
+        if score > best_score:
+            best_score, best_quad = score, quad
+    if best_quad is None:  # degenerate (e.g. all-collinear candidates)
+        raise ValueError("Method R: no rectangle found among corner candidates")
+    return best_quad
 
 
 class HarrisRectNormalizer:
-    """Method R — Harris corners + best-fitting rectangle (reimplemented).
-
-    TODO(Wave 1 E): erosion-difference edge map of the mask -> Harris corners ->
-    best-fitting rectangle (area × Gaussian(rectangularness)) -> 4 core corners
-    -> deskew by first-edge angle -> assign edge pixels to corner-lines -> per-
-    side in/out via barycentre signed-distance half-plane. Reimplement from the
-    blog write-up; copy no code from the (unlicensed) repo.
-    """
+    """Method R — Harris corners + best-fitting rectangle (reimplemented from the
+    public write-up; no code copied from the unlicensed repo)."""
 
     def normalize(
         self, piece_bgr: np.ndarray, mask: np.ndarray, cfg: MatcherConfig
     ) -> PieceNorm:
-        raise NotImplementedError("Wave 1 E: HarrisRectNormalizer (Method R)")
+        contour = _largest_contour(mask)
+        corners = _best_rect(_harris_candidates(mask))
+        return _assemble_norm(contour, corners)

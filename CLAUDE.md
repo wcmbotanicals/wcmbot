@@ -25,15 +25,17 @@ decisions. Legacy code will move to `old/` (reference only, not run).
 
 ## The ground-truth gate (never regress this)
 
-Correctness is defined by `tests/test_matcher_functional.py`. Any change must meet or beat:
+Correctness is defined by the ground-truth cases in `eval/data/` (ported from the legacy
+`old/tests/test_matcher_functional.py`), enforced by `tests/test_functional.py` +
+`eval/harness.py`. Any change must meet or beat:
 
-- **20 single pieces** (14 `sample_puzzle` + 6 `grass_puzzle`): exact `(knobs_x, knobs_y,
-  rot, row, col)` — tables `BASE_CASES`/`GRASS_CASES` (lines 46–72).
+- **20 single pieces** (14 `sample_puzzle` + 6 `grass_puzzle`): exact `(tabs_x, tabs_y,
+  rot, row, col)` — `eval/data/singles.csv`.
 - **2 multipiece grids**: `many_pieces.jpg` (25) and `difficult_multipiece.jpg` (28), each
-  ≥ 24 correct. (Rebuild scores this by **set-match** of placed→expected cells; expected dicts
-  lines 74–132.)
-- **Knob inference**: floor ≥ 12/25 today; **goal ≥ ~80%** (the known weak point).
-- **No score regression** vs the frozen baseline `tmp/matching_score_table.csv`.
+  ≥ 24 correct, scored by **set-match** of placed→expected cells — `eval/data/multipiece_expected.json`.
+- **Tab inference**: floor ≥ 12/25 today; **goal ≥ ~80%** (the known weak point).
+- **No score regression** vs the frozen baseline `eval/baseline.csv` (B0 anchor; enforced
+  only under the binary representation).
 
 Priority: **accuracy first, speed reasonable.** The grass set scores low (raw 0.51–0.58) and
 has the least regression headroom — watch it.
@@ -46,17 +48,17 @@ has the least regression headroom — watch it.
    with a validated intrinsic per-piece selector (not the known answer). Fix inputs (clean
    edges), don't hedge. This kills the legacy "low-score fallback".
 3. **No grandfathered heuristics** — every constant (grid weight `0.03`, row-cluster `0.6`,
-   `KNOB_WIDTH_FRAC`, blur sizes…) is re-derived or harness-chosen; old values are only
+   `TAB_WIDTH_FRAC`, blur sizes…) is re-derived or harness-chosen; old values are only
    starting references.
 4. **Build the gate first** (`eval/harness.py` + frozen baseline), then change algorithms.
 5. **Default to rewrite, not port.** Think hard before reusing any legacy code.
 
 ### Key algorithmic insight
-Legacy knob/deskew/scale estimation is heuristic and weak. The likely **root cause of poor
-knob detection: deriving edges from Canny on the raw piece photo** (which fires on the printed
+Legacy tab/deskew/scale estimation is heuristic and weak. The likely **root cause of poor
+tab detection: deriving edges from Canny on the raw piece photo** (which fires on the printed
 picture content) instead of from a **clean segmentation mask** (morphological gradient /
 erosion-difference). The rebuild adds a **corner/contour normalization front-end**
-(`normalize.py`) that yields deskew + scale + per-side flat/tab/hole → knobs deterministically.
+(`normalize.py`) that yields deskew + scale + per-side flat/tab/hole → tabs deterministically.
 
 ## Reference solvers (study material + attribution)
 
@@ -77,9 +79,9 @@ compatible with our GPL-3.0).
 
 Current structures (likely to change substantially in rebuild, but good to know):
 - `MatchPayload`: `template_rgb, template_field/bin, piece_rgb, piece_mask, piece_field/bin,
-  matches: list[Match], template_shape, auto_align_deg, knobs_x, knobs_y, knobs_inferred`.
-- `Match` (per candidate dict/dataclass): `score, score_raw, grid_score, rot, scale, knobs_x,
-  knobs_y, tl, br, center, row, col, contours`. `row`/`col` are **1-indexed**.
+  matches: list[Match], template_shape, auto_align_deg, tabs_x, tabs_y, tabs_inferred`.
+- `Match` (per candidate dict/dataclass): `score, score_raw, grid_score, rot, scale, tabs_x,
+  tabs_y, tl, br, center, row, col, contours`. `row`/`col` are **1-indexed**.
 - Public entry points: `find_piece_in_template(...)`, `find_piece_in_template_bgr(...)`,
   `build_matcher_config(overrides)`, `render_primary_views(payload, idx)`, `format_match_summary`.
 - Templates: `wcmbot/template_settings.py::load_template_registry()` → `TemplateSpec`
@@ -94,7 +96,7 @@ playwright install            # for E2E
 
 # Tests / lint (run after any change — see AGENTS.md)
 pytest -v
-pytest tests/test_matcher_functional.py -v   # the ground-truth gate
+pytest tests/test_functional.py -v   # the ground-truth gate (xfail until Wave 2)
 ruff format && ruff check
 
 # Run the app

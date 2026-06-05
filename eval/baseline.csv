@@ -1,4 +1,4 @@
-template_id,piece,knobs_x,knobs_y,rot,row,col,score,score_raw,grid_score,runtime_s,exp_knobs_x,exp_knobs_y,exp_rot,exp_row,exp_col,correct
+template_id,piece,tabs_x,tabs_y,rot,row,col,score,score_raw,grid_score,runtime_s,exp_tabs_x,exp_tabs_y,exp_rot,exp_row,exp_col,correct
 sample_puzzle,piece_1.jpg,0,0,90,7,25,0.843713,0.8225,0.707074,0.25,0,0,90,7,25,1
 sample_puzzle,piece_2.jpg,2,2,0,11,20,0.702887,0.679227,0.788656,0.251,2,2,0,11,20,1
 sample_puzzle,piece_3.jpg,2,2,90,15,12,0.672061,0.65142,0.688049,0.244,2,2,90,15,12,1

@@ -1,4 +1,4 @@
-grid,idx,knobs_x,knobs_y,rot,row,col,score
+grid,idx,tabs_x,tabs_y,rot,row,col,score
 many_pieces.jpg,1,1,1,180,11,10,0.55716
 many_pieces.jpg,2,0,1,270,16,22,0.555309
 many_pieces.jpg,3,1,2,270,15,13,0.542137

@@ -1,11 +1,11 @@
 {
-  "_comment": "Frozen ground-truth for multipiece grids (grass_puzzle template). Expected cells are (row, col), 1-indexed. Scored by 1:1 set-match of placed cells to this expected set (detection order is not a correctness lever). Knob expectations only defined for many_pieces. NEVER alter these values.",
+  "_comment": "Frozen ground-truth for multipiece grids (grass_puzzle template). Expected cells are (row, col), 1-indexed. Scored by 1:1 set-match of placed cells to this expected set (detection order is not a correctness lever). Tab expectations only defined for many_pieces. NEVER alter these values.",
   "template_id": "grass_puzzle",
   "grids": {
     "many_pieces.jpg": {
       "expected_count": 25,
       "minimum_correct": 24,
-      "check_knobs": true,
+      "check_tabs": true,
       "expected_cells": {
         "1": [11, 10], "2": [16, 22], "3": [15, 13], "4": [23, 33], "5": [12, 10],
         "6": [25, 13], "7": [17, 32], "8": [16, 17], "9": [24, 33], "10": [14, 23],
@@ -13,7 +13,7 @@
         "16": [27, 27], "17": [25, 22], "18": [10, 19], "19": [16, 30], "20": [15, 19],
         "21": [12, 7], "22": [13, 27], "23": [13, 14], "24": [14, 25], "25": [12, 3]
       },
-      "expected_knobs": {
+      "expected_tabs": {
         "1": [1, 1], "2": [1, 2], "3": [1, 1], "4": [1, 1], "5": [1, 1],
         "6": [1, 1], "7": [1, 2], "8": [1, 1], "9": [1, 1], "10": [1, 1],
         "11": [1, 1], "12": [1, 1], "13": [1, 2], "14": [1, 1], "15": [1, 1],
@@ -24,7 +24,7 @@
     "difficult_multipiece.jpg": {
       "expected_count": 28,
       "minimum_correct": 24,
-      "check_knobs": false,
+      "check_tabs": false,
       "expected_cells": {
         "1": [17, 21], "2": [4, 17], "3": [12, 21], "4": [3, 8], "5": [21, 9],
         "6": [17, 2], "7": [22, 7], "8": [2, 8], "9": [3, 32], "10": [8, 22],

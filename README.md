@@ -19,7 +19,7 @@ A Gradio web application that helps solve jigsaw puzzles by identifying where in
 
 - **Upload puzzle piece images** and automatically find their position in the template
 - **Multiple matching methods**: Choose between traditional template matching or AI-powered feature matching (SIFT-LightGlue, etc.)
-- **Automatic tab/knob inference** (no manual input required)
+- **Automatic tab/tab inference** (no manual input required)
 - **Multi-match visualization** with the same diagnostic subplots as the CLI workflow
 - **Zoomable/pannable plots** using Plotly for interactive exploration of match results
 - **Confidence scoring** for match quality
@@ -36,7 +36,7 @@ A Gradio web application that helps solve jigsaw puzzles by identifying where in
 The application uses an improved pipeline inspired by `1.py`:
 
 1. **Blue mask segmentation**: Uses HSV thresholds and morphological cleanup to extract the piece
-2. **Knob-aware scaling**: Estimates scale using puzzle grid cell sizes and inferred knob/tab counts
+2. **Tab-aware scaling**: Estimates scale using puzzle grid cell sizes and inferred tab/tab counts
 3. **Binary template matching**: Runs multi-scale, multi-rotation correlation on binary patterns with top-N ranking
 4. **Interactive diagnostics**: Displays multi-panel plots directly in the web UI with next/previous navigation
 
@@ -223,7 +223,7 @@ The matcher supports two methods: **template matching** (default) and **AI-power
 The template matcher mirrors the performant notebook script:
 
 1. **Color segmentation**: Two HSV ranges isolate blue plastic, followed by morphological cleanup and largest-component filtering
-2. **Knob-aware scaling**: Estimates the correct template scale from grid cell dimensions and knob counts
+2. **Tab-aware scaling**: Estimates the correct template scale from grid cell dimensions and tab counts
 3. **Binary correlation**: Runs multi-scale, multi-rotation normalized cross-correlation on blurred binary masks with aggressive duplicate suppression
 4. **Top-N ranking**: Keeps several high-confidence candidates, attaches contours, and prepares data for plotting
 
@@ -259,8 +259,8 @@ config = build_matcher_config(overrides={
 payload = find_piece_in_template(
     "piece.jpg",
     "template.png",
-    knobs_x=1,
-    knobs_y=1,
+    tabs_x=1,
+    tabs_y=1,
     matcher_config=config,
 )
 ```
@@ -278,10 +278,10 @@ The vismatch library supports 50+ models including:
 
 The matcher can be configured via these constants in `matcher.py`:
 - `COLS`, `ROWS`: Grid dimensions (36x28)
-- `EST_SCALE_WINDOW`: Scale factors to test around the knob-aware estimate
+- `EST_SCALE_WINDOW`: Scale factors to test around the tab-aware estimate
 - `ROTATIONS`: Rotation angles to test
 - `TOP_MATCH_COUNT`: How many best matches to keep for review
-- `KNOB_WIDTH_FRAC`: Contribution of each knob to the estimated full width/height
+- `TAB_WIDTH_FRAC`: Contribution of each tab to the estimated full width/height
 
 ### Built-In Visual Debugging
 
@@ -346,9 +346,10 @@ not their assembly cores.
 
 - **[Zolver](https://github.com/Kawaboongawa/Zolver)** (MIT License) — the
   turning-angle (curvature) corner signature in
-  `Img/filters.py::my_find_corner_signature`. Where this code is adapted, the
-  Zolver MIT copyright notice is retained in the header of `wcmbot/normalize.py`
-  (MIT is compatible with this project's GPL-3.0 license).
+  `Img/filters.py::my_find_corner_signature`. Method Z reimplements this approach
+  from the algorithm; no Zolver source is copied or vendored. Zolver is credited
+  (MIT, © its authors) in the header of `wcmbot/normalize.py`, and MIT is
+  compatible with this project's GPL-3.0 license.
 - **[ralbertazzi/jigsaw-puzzle-solver](https://github.com/ralbertazzi/jigsaw-puzzle-solver)**
   and its [write-up](https://medium.com/data-science/solving-jigsaw-puzzles-with-python-and-opencv-d775ba730660)
   — the Harris-corner + best-fitting-rectangle approach and the

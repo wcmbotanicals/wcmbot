@@ -1,6 +1,6 @@
 """Unified single-pass search + grid scoring (Wave-2).
 
-**Wave-0 contract.** With the front-end supplying scale/tilt/knobs
+**Wave-0 contract.** With the front-end supplying scale/tilt/tabs
 deterministically, the search is small and single-pass: position × 4 cardinals ×
 tight scale/tilt refine, coarse-to-fine pyramid internally for speed. **No
 recovery pass** (no-fallbacks directive).

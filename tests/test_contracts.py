@@ -144,9 +144,9 @@ def test_format_match_summary():
         piece_field=np.zeros((4, 4), np.uint8),
         matches=[_match()],
         template_shape=(4, 4),
-        knobs_x=1,
-        knobs_y=1,
-        knobs_inferred=True,
+        tabs_x=1,
+        tabs_y=1,
+        tabs_inferred=True,
         auto_align_deg=2.5,
     )
     summary = format_match_summary(payload, 0)

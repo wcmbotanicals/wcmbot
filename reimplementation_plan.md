@@ -7,7 +7,7 @@ its grid cell `(row, col)` and rotation in a puzzle template (36×28 grid; two
 registered puzzles: `sample_puzzle`, `grass_puzzle`).
 
 The codebase has decayed: `matcher.py` is **5072 lines** of incrementally-tuned CV
-with scattered env-var knobs, dead constants (`CROP_*`, `RESIZE_RETHRESHOLD`), two
+with scattered env-var tuning, dead constants (`CROP_*`, `RESIZE_RETHRESHOLD`), two
 binarizers (one unused), parallel Torch/CPU paths, a convoluted "template clustering"
 mask-refinement branch, and a bolt-on "low-score fallback". `app.py` is **1919 lines**,
 monolithic, with **127-element return tuples** from every callback (its biggest
@@ -23,7 +23,7 @@ regressing the proven results**.
 The existing functional tests define correctness. The rebuild must meet or beat them.
 The **hard gate is correctness — semantics-free** (ground-truth positions never change):
 
-- **Single pieces (20 cases):** exact match on `(knobs_x, knobs_y, rot, row, col)` for
+- **Single pieces (20 cases):** exact match on `(tabs_x, tabs_y, rot, row, col)` for
   all 14 `sample_puzzle` + 6 `grass_puzzle` pieces. Cases are the `BASE_CASES` /
   `GRASS_CASES` tables in `tests/test_matcher_functional.py` (lines 46–72), ported to
   `eval/data/singles.csv`.
@@ -31,7 +31,7 @@ The **hard gate is correctness — semantics-free** (ground-truth positions neve
   ≥ 24 correct, scored by **1:1 set-match** of placed cells to the (unchanged, frozen) expected
   cell sets — detection order is no longer a correctness lever. Expected cells ported to
   `eval/data/multipiece_expected.json`.
-- **Knob inference:** floor ≥ 12/25 (current), evaluated on the matched pairs. **Goal: push
+- **Tab inference:** floor ≥ 12/25 (current), evaluated on the matched pairs. **Goal: push
   toward ≥ 20/25 (~80%)** — the user-flagged weak point.
 
 Absolute score is **not** part of the hard gate. Top-1 score magnitude is representation- and
@@ -59,7 +59,7 @@ Priority: **accuracy-first; speed reasonable** (not a hard gate, but report it).
 | Features kept | Multipiece batch, diagnostic panels, auto-align (reworked), `export_template_grid` CLI, **joke ad banners (KEY FEATURE — explicitly kept, ported faithfully incl. Muspan/Schnakenberg/Julia gags + logo data-URI)**. |
 | Dropped | AI matching (vismatch), env-var tuning, dead config, template-clustering refinement, bolt-on low-score fallback. |
 | No fallbacks (user directive) | One committed method per stage. Runtime dual-paths only with a validated **intrinsic** per-piece selector (not the known answer); otherwise pick the better approach and fix its inputs. Robustness via clean mask-derived edges, not hedging. |
-| No grandfathered heuristics (user directive) | **Nothing is sacred except the ground-truth positions.** Every constant/heuristic (grid weight `0.03`, row-cluster `0.6`, `KNOB_WIDTH_FRAC`, blur sizes, thresholds…) is re-derived from first principles or chosen by the harness; old values are only starting references. |
+| No grandfathered heuristics (user directive) | **Nothing is sacred except the ground-truth positions.** Every constant/heuristic (grid weight `0.03`, row-cluster `0.6`, `TAB_WIDTH_FRAC`, blur sizes, thresholds…) is re-derived from first principles or chosen by the harness; old values are only starting references. |
 
 ## Target architecture (structure-first)
 
@@ -77,7 +77,7 @@ wcmbot/
   normalize.py       # piece-normalization front-end (bake-off Method Z=Zolver turning-angle [MIT,
                      #   front-runner] vs Method R=Harris+best-rect [reimpl]): mask-derived clean
                      #   boundary -> 4 core corners -> deskew + scale + orientation + per-side
-                     #   flat/tab/hole -> knobs_x/knobs_y. Attribution required (see README).
+                     #   flat/tab/hole -> tabs_x/tabs_y. Attribution required (see README).
   matching/
     __init__.py      # MatchEngine protocol + registry; chooses representation+backend
     representation.py# Representation protocol: image -> correlation "field" (binary / grayscale-CCOEFF / edges)
@@ -96,7 +96,7 @@ wcmbot/
   cli/
     export_grid.py   # export_template_grid CLI
 eval/
-  harness.py         # runs all ground-truth cases -> accuracy, knob acc, top1-top2 margin, runtime; B0 score anchor vs baseline
+  harness.py         # runs all ground-truth cases -> accuracy, tab acc, top1-top2 margin, runtime; B0 score anchor vs baseline
   baseline.csv       # legacy scores frozen pre-migration (the B0 reproduction anchor)
   data/              # ground truth as data: singles.csv + multipiece_expected.json (+ multipiece baseline)
 tests/
@@ -109,10 +109,10 @@ tests/
 
 - **`Match`** (per candidate): `score, score_raw, grid_score, rot, scale, tl, br, center,
   row, col, contours`. (`row/col` 1-indexed.) Tab counts are a per-*piece* property, not
-  per-placement — every candidate for a piece shares the same knobs — so they live on
+  per-placement — every candidate for a piece shares the same tabs — so they live on
   `MatchPayload`, **not** on `Match`.
 - **`MatchPayload`**: `template_rgb, template_field, piece_rgb, piece_mask, piece_field,
-  matches: list[Match], template_shape, auto_align_deg, knobs_x, knobs_y, knobs_inferred`.
+  matches: list[Match], template_shape, auto_align_deg, tabs_x, tabs_y, tabs_inferred`.
   (Replaces `template_bin`/`piece_bin` with the generic `*_field` chosen by the engine. Viz/
   diagnostics consume `piece_rgb`/`piece_mask` for overlays and treat `*_field` as opaque, so a
   representation swap doesn't break the panels.)
@@ -123,7 +123,7 @@ tests/
   into the cropped template and never threads through downstream as a parameter; `geometry`
   registers on the already-cropped image at origin 0; `sample_puzzle` = 0/0), `scale_window`, `rotations`, `tilt_*`,
   `top_match_count`, `grid_center_weight`, `engine`/`representation`/`backend` (`Literal`-typed
-  closed enums), `torch_device`, `segmentation` (`SegmentationConfig`), `infer_knobs`.
+  closed enums), `torch_device`, `segmentation` (`SegmentationConfig`), `infer_tabs`.
   Segmentation is overridden **only** through flat `seg_`-prefixed keys (a single override
   channel — no dict/`SegmentationConfig` dual path); unknown keys raise. **Dropped:**
   `resize_rethreshold`, `template_cluster*`, `mask_shape_refine`, all `ai_*`, `low_score_*`,
@@ -131,7 +131,7 @@ tests/
 - **`Segmenter`**: `mask(image_bgr, cfg) -> uint8 mask {0,1}`; plus a `mask_boundary(mask01)`
   helper (erosion-difference clean boundary — the edge map that replaces Canny-on-raw).
 - **`PieceNormalizer`**: `normalize(piece_bgr, mask, cfg) -> PieceNorm{ deskew_deg, core_side_px,
-  knobs_x, knobs_y, core_corners, side_profiles, scale, confidence, orientation_deg }`. The
+  tabs_x, tabs_y, core_corners, side_profiles, scale, confidence, orientation_deg }`. The
   single committed front-end: clean mask → mask-derived closed boundary → core corners →
   deskew/orientation + per-side tab/hole/flat. Because `normalize` has no `GridRegistration` it
   **cannot** compute the absolute piece→template scale; it reports the registration-free
@@ -145,11 +145,15 @@ tests/
   `pipeline` builds `grid` via `geometry.register_grid(template_shape, cfg)` and passes it in. So
   `search(template_field, piece_rgb, piece_mask, norm, cfg)` takes no grid. A future `AIEngine`
   implements the same protocol, so feature-matching can be reintroduced without touching `pipeline.py`.
-- **Public API preserved** (signatures stable so the app + tests are simple):
-  `find_piece_in_template(piece_path, template_path, knobs_x=None, knobs_y=None,
-  auto_align=False, infer_knobs=None, template_rotation=None, matcher_config=None) -> MatchPayload`
+- **Public API — signatures aggressively reworked with no interest in backward
+  compatibility.** Nothing is preserved for legacy callers' sake (the legacy app
+  lives in `old/`); names/signatures change freely whenever the rebuild is cleaner
+  for it. The current entry points are
+  `find_piece_in_template(piece_path, template_path, tabs_x=None, tabs_y=None,
+  auto_align=False, infer_tabs=None, template_rotation=None, matcher_config=None) -> MatchPayload`
   plus `find_piece_in_template_bgr(...)`, `build_matcher_config(overrides)`,
-  `render_primary_views(payload, idx)`, `format_match_summary(...)`.
+  `render_primary_views(payload, idx)`, `format_match_summary(...)` — and these are
+  expected to keep evolving (e.g. `knobs`→`tabs` was renamed wholesale).
 
 ### Ownership boundaries (single source of truth — so parallel agents don't re-duplicate)
 
@@ -178,7 +182,7 @@ Studied per request: **[Zolver](https://github.com/Kawaboongawa/Zolver)** and
 Both are full **edge-to-edge assembly** solvers — we deliberately **do not** adopt their
 matching cores (we match each piece **to the template**, per the explicit constraint). What
 *is* highly transferable is their **piece-normalization front-end**, which solves our three
-weakest spots (knob inference, deskew, scale) more rigorously than the current heuristics.
+weakest spots (tab inference, deskew, scale) more rigorously than the current heuristics.
 
 Source read in full (study copies in `tmp/Zolver-master`, `tmp/jigsaw-puzzle-solver-master`).
 Two concrete, complementary front-end methods for `normalize.py` to bake off:
@@ -204,14 +208,14 @@ Two concrete, complementary front-end methods for `normalize.py` to bake off:
 
 **Both corroborate the root-cause fix:** geometry comes from a **clean mask boundary** —
 Zolver fills holes + external contour; ralbertazzi uses the **erosion-difference** of the mask —
-never Canny-on-raw. For us, classifying all 4 sides flat/tab/hole yields `knobs_x` (non-flat
-count on the left+right sides) and `knobs_y` (top+bottom), plus deskew (corner angle) and scale
+never Canny-on-raw. For us, classifying all 4 sides flat/tab/hole yields `tabs_x` (non-flat
+count on the left+right sides) and `tabs_y` (top+bottom), plus deskew (corner angle) and scale
 (corner spacing ≈ one grid cell) — the deterministic normalization that replaces our heuristics.
 
-**Root-cause insight for our weak knob detection (matches the user's hypothesis):** both
+**Root-cause insight for our weak tab detection (matches the user's hypothesis):** both
 solvers derive geometry from a **clean closed contour of the segmentation _mask_** — never
 from Canny on the raw piece photo. Canny-on-raw fires on the *printed picture content* and
-drowns the true silhouette, which is almost certainly why our current knob detection is poor.
+drowns the true silhouette, which is almost certainly why our current tab detection is poor.
 **Fix:** build the boundary from the mask via a **morphological gradient / erosion-difference**
 after `threshold → medianBlur → close(link broken edges) → largest-component → contour-smooth`.
 That clean, closed boundary is the foundation that makes corner detection and tab/hole
@@ -242,8 +246,8 @@ We re-architect two stages, keeping the match-to-template paradigm; each ships *
    rectangle — reimplemented from the public write-up, no copied code). Output: **deskew**
    (replaces Hough auto-align), **scale** (via `core_side_px` → `geometry.core_side_to_scale`,
    collapsing the 11-wide scale sweep to a tight ±refine), **cardinal orientation**, and
-   **per-side flat/tab/hole → `knobs_x/knobs_y`** (non-flat count on left+right vs top+bottom).
-   This is the principled replacement for the fill-ratio knob heuristic. *No fill-ratio fallback
+   **per-side flat/tab/hole → `tabs_x/tabs_y`** (non-flat count on left+right vs top+bottom).
+   This is the principled replacement for the fill-ratio tab heuristic. *No fill-ratio fallback
    ships.* If neither method clears the gate, the remedy is better edge construction (the
    root-cause fix), not a fallback — we'd revisit with data before shipping.
 
@@ -255,7 +259,7 @@ We re-architect two stages, keeping the match-to-template paradigm; each ships *
      (targets the low-scoring grass set).
 
 **C. Unified search** over `position × rotation(4 cardinals) × tight scale/tilt refine`. With
-   the front-end supplying scale/tilt/knobs deterministically, the search is small, single-pass,
+   the front-end supplying scale/tilt/tabs deterministically, the search is small, single-pass,
    and coherent (coarse-to-fine pyramid internal for speed). No recovery pass.
 
 **D. Grid scoring** (`search.py`; **prototype, not committed** — no grandfathered `0.03`). How
@@ -276,15 +280,15 @@ We re-architect two stages, keeping the match-to-template paradigm; each ships *
 **Bake-off protocol:** (1) reproduce B0 + new front-end + a simple grid scorer; confirm the gate
 (20/20 exact, multipiece ≥24/≥24, B0 score anchor holds); (2) measure cornering (Z vs R) × repr
 (B0/B1/B2) × grid-scoring (D1–D4) on all 20 singles + both multipiece grids on **correctness +
-knob accuracy + top1-top2 margin + runtime + jitter-resilience** (registration / core-centre
+tab accuracy + top1-top2 margin + runtime + jitter-resilience** (registration / core-centre
 noise) — **not absolute score**, which is representation-specific (the B0 anchor only applies under
 the binary representation); (3) **adopt the single best combination, delete the rest.**
-Acceptance: meets the hard correctness gate and improves accuracy (esp. knobs toward ~80%) with no
+Acceptance: meets the hard correctness gate and improves accuracy (esp. tabs toward ~80%) with no
 B0-anchor regression. GPU `Torch` backend is a drop-in correlation primitive (speed only —
 rankings identical to OpenCV).
 
 Note (user nuance — "edge detection may matter less in better algos"): if a strong
-representation (B1/B2) makes placement robust, the front-end's knob precision needs only to be
+representation (B1/B2) makes placement robust, the front-end's tab precision needs only to be
 good enough for correct scale; the harness tells us how precise it must actually be, and we
 size the corner/turning-angle work to that evidence rather than gold-plating it.
 
@@ -303,7 +307,7 @@ size the corner/turning-angle work to that evidence rather than gold-plating it.
 - **NOT grandfathered — open for redesign (old values are starting references only):** the
   grid-proximity weight (`0.03` → bake-off axis D); the multipiece row-clustering threshold
   (`median(h)*0.6` → ordering only, now cosmetic) and the min-area threshold (Wave-1-derived from
-  `cfg`/first principles, not a constant smuggled into a signature); the `KNOB_WIDTH_FRAC`
+  `cfg`/first principles, not a constant smuggled into a signature); the `TAB_WIDTH_FRAC`
   scale-window (→ replaced by deterministic corner-derived scale). No constant ships unless
   re-derived or harness-justified.
 - **Port faithfully (kept feature):** the **joke ad banners** (`get_random_ad`,
@@ -359,7 +363,7 @@ is the single living source of truth.
    changelog) and refresh the short Progress tracker. The originally-approved plan lives in the
    Claude plans store; this doc is the living source of truth.
 8. **Report at end of phase & pause.** Summarize what shipped, gate numbers
-   (singles/multipiece/knobs/margin), decisions + deleted alternatives, and open risks — then
+   (singles/multipiece/tabs/margin), decisions + deleted alternatives, and open risks — then
    **stop for user sign-off before the next phase**, especially before spawning the next wave's
    parallel agents.
 
@@ -385,7 +389,7 @@ Contracts above are fixed in Wave 0 so later waves run against stable interfaces
     in `multipiece.py`. The **set-match scorer** stays in the harness.
   - E: `normalize.py` — corner/contour front-end. Prototype **Method Z** (Zolver turning-angle,
     MIT) and **Method R** (Harris+best-rect, reimplemented) behind one interface; corners →
-    deskew/`core_side_px`/orientation + per-side flat/tab/hole → knobs. Tests vs the 20 singles' known knobs.
+    deskew/`core_side_px`/orientation + per-side flat/tab/hole → tabs. Tests vs the 20 singles' known tabs.
 
   *Dependency reality:* the five are **not** fully independent — E (normalize) consumes A
   (`segmentation.mask_boundary`) + B (`geometry.core_side_to_scale`), and D (multipiece) consumes
@@ -428,10 +432,10 @@ Contracts above are fixed in Wave 0 so later waves run against stable interfaces
 
 ## Verification
 
-- **Gate:** `python -m eval.harness` → table of (expected vs got) per piece, knob accuracy,
+- **Gate:** `python -m eval.harness` → table of (expected vs got) per piece, tab accuracy,
   top1-top2 margin, runtimes, and (Wave 2+) jitter-resilience; B0 score anchor vs `baseline.csv`
   when `representation == binary`. Must show 20/20 singles exact, multipiece ≥24/≥24 by
-  **set-match**, knobs ≥ baseline (target ~80%), no B0-anchor regression.
+  **set-match**, tabs ≥ baseline (target ~80%), no B0-anchor regression.
 - **Tests:** `pytest` — `tests/test_contracts.py` (live interface pins, green throughout) +
   `tests/test_functional.py` (the ground-truth gate; **xfail-until-implemented**, so the suite is
   green during Waves 0–1 and the assertions turn live automatically once Wave 2 wires the
@@ -476,7 +480,7 @@ Contracts above are fixed in Wave 0 so later waves run against stable interfaces
 - **Inertia review pass 1 — folded into the contracts** (audit of the scaffold + `eval/harness.py`
   + port-vs-rewrite choices):
   - Collapsed the `build_matcher_config` segmentation dual-path to the single flat `seg_` channel.
-  - Dropped per-candidate `knobs_x`/`knobs_y` from `Match` (knobs are per-piece → `MatchPayload`).
+  - Dropped per-candidate `tabs_x`/`tabs_y` from `Match` (tabs are per-piece → `MatchPayload`).
   - Added `PieceNorm.core_side_px` and demoted `PieceNorm.scale` to a relative placeholder (the
     absolute scale needs `geometry.core_side_to_scale`, which `normalize` cannot reach).
   - Made `get_engine(cfg, grid)` / the `MatchEngine` protocol self-consistent about who supplies

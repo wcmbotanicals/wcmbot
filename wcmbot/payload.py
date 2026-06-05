@@ -23,8 +23,8 @@ class Match:
     ``center`` is its centroid.
 
     Note: tab counts are a per-*piece* property, not per-placement, so they live
-    on :class:`MatchPayload` (``knobs_x``/``knobs_y``), not here — every
-    candidate for a given piece shares the same knobs.
+    on :class:`MatchPayload` (``tabs_x``/``tabs_y``), not here — every
+    candidate for a given piece shares the same tabs.
     """
 
     score: float
@@ -57,9 +57,9 @@ class MatchPayload:
     matches: list[Match]
     template_shape: tuple[int, int]
     auto_align_deg: float = 0.0
-    knobs_x: int | None = None
-    knobs_y: int | None = None
-    knobs_inferred: bool = False
+    tabs_x: int | None = None
+    tabs_y: int | None = None
+    tabs_inferred: bool = False
 
 
 def format_match_summary(payload: MatchPayload, match_index: int) -> str:
@@ -74,11 +74,11 @@ def format_match_summary(payload: MatchPayload, match_index: int) -> str:
         f"Grid position: row {match.row}, col {match.col}",
     ]
     if (
-        payload.knobs_inferred
-        and payload.knobs_x is not None
-        and payload.knobs_y is not None
+        payload.tabs_inferred
+        and payload.tabs_x is not None
+        and payload.tabs_y is not None
     ):
-        lines.append(f"Tabs inferred: {payload.knobs_x} x {payload.knobs_y}")
+        lines.append(f"Tabs inferred: {payload.tabs_x} x {payload.tabs_y}")
     if abs(payload.auto_align_deg) >= 0.1:
         lines.append(f"Auto-align (cw): {payload.auto_align_deg:+.1f}°")
     return "  \n".join(lines)

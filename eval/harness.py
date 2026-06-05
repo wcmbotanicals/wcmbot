@@ -1,9 +1,9 @@
 """The correctness gate.
 
 Runs every frozen ground-truth case against the **new** public API and reports:
-  * single-piece exact accuracy on (knobs_x, knobs_y, rot, row, col)  [20 cases]
+  * single-piece exact accuracy on (tabs_x, tabs_y, rot, row, col)  [20 cases]
   * multipiece set-match accuracy (1:1 placed->expected cells)        [2 grids]
-  * knob-inference accuracy on the matched pairs
+  * tab-inference accuracy on the matched pairs
   * top1-top2 confidence margin (representation-invariant); absolute score vs
     ``baseline.csv`` only as a B0 reproduction anchor (see _report_singles)
   * runtime
@@ -54,8 +54,8 @@ REGISTRY = load_template_registry()
 class SingleCase:
     template_id: str
     piece: str
-    knobs_x: int
-    knobs_y: int
+    tabs_x: int
+    tabs_y: int
     rot: int
     row: int
     col: int
@@ -69,8 +69,8 @@ def load_singles() -> list[SingleCase]:
                 SingleCase(
                     template_id=r["template_id"],
                     piece=r["piece"],
-                    knobs_x=int(r["knobs_x"]),
-                    knobs_y=int(r["knobs_y"]),
+                    tabs_x=int(r["tabs_x"]),
+                    tabs_y=int(r["tabs_y"]),
                     rot=int(r["rot"]),
                     row=int(r["row"]),
                     col=int(r["col"]),
@@ -130,17 +130,17 @@ def run_singles(jitter: float = 0.0) -> list[SingleResult]:
             payload = find_piece_in_template(
                 piece_image_path=piece_path,
                 template_image_path=os.fspath(spec.template_path),
-                knobs_x=None,
-                knobs_y=None,
-                infer_knobs=True,
+                tabs_x=None,
+                tabs_y=None,
+                infer_tabs=True,
                 auto_align=True,
                 matcher_config=cfg,
             )
             dt = time.time() - t
             top = payload.matches[0]
             ok = (
-                payload.knobs_x == c.knobs_x
-                and payload.knobs_y == c.knobs_y
+                payload.tabs_x == c.tabs_x
+                and payload.tabs_y == c.tabs_y
                 and top.rot == c.rot
                 and top.row == c.row
                 and top.col == c.col
@@ -153,7 +153,7 @@ def run_singles(jitter: float = 0.0) -> list[SingleResult]:
                 else None
             )
             detail = (
-                f"knobs=({payload.knobs_x},{payload.knobs_y}) rot={top.rot} "
+                f"tabs=({payload.tabs_x},{payload.tabs_y}) rot={top.rot} "
                 f"rc=({top.row},{top.col})"
             )
             results.append(
@@ -188,7 +188,7 @@ class GridResult:
     expected_count: int = 0
     correct: int = 0
     minimum: int = 0
-    knob_correct: int | None = None
+    tab_correct: int | None = None
     detail: str = ""
     runtime_s: float = 0.0
 
@@ -203,8 +203,8 @@ def run_multipiece() -> list[GridResult]:
 
     for grid_fn, info in spec_data["grids"].items():
         expected_cells = {int(k): tuple(v) for k, v in info["expected_cells"].items()}
-        expected_knobs = {
-            int(k): tuple(v) for k, v in info.get("expected_knobs", {}).items()
+        expected_tabs = {
+            int(k): tuple(v) for k, v in info.get("expected_tabs", {}).items()
         }
         t = time.time()
         try:
@@ -212,7 +212,7 @@ def run_multipiece() -> list[GridResult]:
             grid_bgr = load_bgr(grid_path)
 
             placed: list[tuple[int, int]] = []
-            knob_correct = 0
+            tab_correct = 0
             detected = 0
             # Multipiece crop+solve is owned by iter_multipiece_payloads; the
             # harness only consumes payloads and scores the set-match.
@@ -223,11 +223,11 @@ def run_multipiece() -> list[GridResult]:
                 top = payload.matches[0]
                 placed.append((top.row, top.col))
                 if (
-                    info.get("check_knobs")
-                    and idx in expected_knobs
-                    and (payload.knobs_x, payload.knobs_y) == expected_knobs[idx]
+                    info.get("check_tabs")
+                    and idx in expected_tabs
+                    and (payload.tabs_x, payload.tabs_y) == expected_tabs[idx]
                 ):
-                    knob_correct += 1
+                    tab_correct += 1
 
             correct = set_match_count(placed, list(expected_cells.values()))
             dt = time.time() - t
@@ -247,7 +247,7 @@ def run_multipiece() -> list[GridResult]:
                     expected_count=info["expected_count"],
                     correct=correct,
                     minimum=info["minimum_correct"],
-                    knob_correct=knob_correct if info.get("check_knobs") else None,
+                    tab_correct=tab_correct if info.get("check_tabs") else None,
                     runtime_s=dt,
                 )
             )
@@ -274,7 +274,7 @@ def _report_singles(
 ) -> dict:
     """Report single-piece results.
 
-    The HARD gate is correctness — exact (knobs, rot, row, col) — which is
+    The HARD gate is correctness — exact (tabs, rot, row, col) — which is
     semantics-free (ground-truth positions never change). Score handling is
     representation-aware on purpose (the user's concern):
 
@@ -289,7 +289,7 @@ def _report_singles(
         proxy (a correct placement that wins by a healthy margin is robust
         regardless of absolute scale).
     """
-    print("\n=== SINGLE PIECES (exact knobs+rot+row+col) ===")
+    print("\n=== SINGLE PIECES (exact tabs+rot+row+col) ===")
     n_ok = n_err = 0
     b0_regressions: list[str] = []  # only meaningful under the binary anchor
     for r in results:
@@ -334,10 +334,10 @@ def _report_multipiece(results: list[GridResult]) -> dict:
             any_err = True
             continue
         flag = "PASS" if r.status == "ok" else "FAIL"
-        knob = f" knobs={r.knob_correct}" if r.knob_correct is not None else ""
+        tab = f" tabs={r.tab_correct}" if r.tab_correct is not None else ""
         print(
             f"  [{flag}] {r.grid}: detected={r.detected}/{r.expected_count} "
-            f"set-match={r.correct}/{r.expected_count} (min {r.minimum}){knob} "
+            f"set-match={r.correct}/{r.expected_count} (min {r.minimum}){tab} "
             f"[{r.runtime_s:.1f}s]"
         )
         if r.status != "ok":
