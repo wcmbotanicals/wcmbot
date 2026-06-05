@@ -47,9 +47,13 @@ def _odd(n: int) -> int:
     return n if n % 2 == 1 else n + 1
 
 
-def _border_foreground_fraction(mask01: np.ndarray) -> float:
-    """Fraction of the 1px image border that is foreground. A clean piece photo
-    has a background border, so a high value means the polarity is inverted."""
+def border_foreground_fraction(mask01: np.ndarray) -> float:
+    """Fraction of the 1px image border that is foreground. A clean piece/grid
+    photo has a background border (the table), so a high value means the polarity
+    was inverted (we selected the background). Shared by the single-piece
+    threshold polarity fix and multipiece's polarity guard — a frame-area test
+    (e.g. ``mask.mean() > 0.5``) wrongly inverts a *densely* packed but correct
+    mask, whereas the border stays background even when pieces fill the centre."""
     border = np.concatenate([mask01[0, :], mask01[-1, :], mask01[:, 0], mask01[:, -1]])
     return float(border.mean()) if border.size else 0.0
 
@@ -60,7 +64,7 @@ def _threshold_raw(image_bgr: np.ndarray) -> np.ndarray:
     Returns a 0/255 uint8 image (pre-cleanup)."""
     gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
     _, th = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    if _border_foreground_fraction((th > 0).astype(np.uint8)) > 0.5:
+    if border_foreground_fraction((th > 0).astype(np.uint8)) > 0.5:
         th = cv2.bitwise_not(th)
     return th
 
@@ -116,14 +120,18 @@ def keep_largest_component(mask01: np.ndarray) -> np.ndarray:
 
 
 def fill_holes(mask01: np.ndarray) -> np.ndarray:
-    """Fill interior holes (flood the background from the image corner, OR the
-    complement back in). Assumes the (0,0) corner is background."""
+    """Fill interior holes: flood the background inward, then OR back the
+    complement (the unreached interior holes). A 1px background border is added
+    before flooding so the seed is guaranteed background even when the piece
+    touches an image corner (flooding only from (0,0) would otherwise fill the
+    whole frame)."""
     mask = (mask01 > 0).astype(np.uint8) * 255
-    flood = mask.copy()
-    h, w = mask.shape
+    padded = cv2.copyMakeBorder(mask, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+    flood = padded.copy()
+    h, w = padded.shape
     ff = np.zeros((h + 2, w + 2), np.uint8)
     cv2.floodFill(flood, ff, (0, 0), 255)
-    interior_holes = cv2.bitwise_not(flood)
+    interior_holes = cv2.bitwise_not(flood)[1:-1, 1:-1]
     return ((mask | interior_holes) > 0).astype(np.uint8)
 
 

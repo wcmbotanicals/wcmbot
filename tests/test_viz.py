@@ -74,6 +74,22 @@ def test_overlay_piece_paints_inside_bbox_only():
     assert template[5, 5].sum() == 0  # outside the bbox untouched
 
 
+def test_overlay_piece_clips_at_edges():
+    # exercise the src/dst clipping branch: bbox runs off the top-left and the
+    # bottom-right corners of the template — must paint the visible part, not crash.
+    template = np.zeros((40, 40, 3), np.uint8)
+    piece = np.full((30, 30, 3), 255, np.uint8)
+    mask = np.ones((30, 30), np.uint8)
+    overlay_piece_on_template(
+        template, piece, mask, _match(tl=(-10, -10), br=(20, 20)), alpha=1.0
+    )
+    assert template[5, 5].sum() > 0  # visible (clipped) part painted
+    overlay_piece_on_template(
+        template, piece, mask, _match(tl=(25, 25), br=(55, 55)), alpha=1.0
+    )
+    assert template[35, 35].sum() > 0  # painted up to the bottom-right edge
+
+
 def test_build_multipiece_overview_caps_dim_and_returns_rgb():
     grid = np.zeros((200, 200, 3), np.uint8)
     cnt = np.array([[[20, 20]], [[20, 80]], [[80, 80]], [[80, 20]]], dtype=np.int32)

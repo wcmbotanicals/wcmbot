@@ -55,6 +55,17 @@ def test_fill_holes_fills_interior_not_background():
     assert filled[5, 5] == 0
 
 
+def test_fill_holes_piece_touching_corner():
+    # piece touches the (0,0) corner: flooding only from (0,0) would have filled
+    # the whole frame; the 1px-border pad keeps the flood seed on background.
+    m = np.zeros((50, 50), np.uint8)
+    m[0:30, 0:30] = 1  # touches the (0,0) corner
+    m[10:20, 10:20] = 0  # interior hole
+    filled = fill_holes(m)
+    assert filled[15, 15] == 1  # interior hole filled
+    assert filled[40, 40] == 0  # far background NOT flooded into foreground
+
+
 def test_keep_largest_component():
     m = np.zeros((50, 50), np.uint8)
     m[5:10, 5:10] = 1  # small blob

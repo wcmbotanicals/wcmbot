@@ -208,8 +208,9 @@ Two concrete, complementary front-end methods for `normalize.py` to bake off:
 
 **Both corroborate the root-cause fix:** geometry comes from a **clean mask boundary** —
 Zolver fills holes + external contour; ralbertazzi uses the **erosion-difference** of the mask —
-never Canny-on-raw. For us, classifying all 4 sides flat/tab/hole yields `tabs_x` (non-flat
-count on the left+right sides) and `tabs_y` (top+bottom), plus deskew (corner angle) and scale
+never Canny-on-raw. For us, classifying all 4 sides flat/tab/hole yields `tabs_x` (count of
+outward **tab** sides — holes/flats excluded — on the left+right sides) and `tabs_y` (top+bottom),
+plus deskew (corner angle) and scale
 (corner spacing ≈ one grid cell) — the deterministic normalization that replaces our heuristics.
 
 **Root-cause insight for our weak tab detection (matches the user's hypothesis):** both
@@ -246,7 +247,8 @@ We re-architect two stages, keeping the match-to-template paradigm; each ships *
    rectangle — reimplemented from the public write-up, no copied code). Output: **deskew**
    (replaces Hough auto-align), **scale** (via `core_side_px` → `geometry.core_side_to_scale`,
    collapsing the 11-wide scale sweep to a tight ±refine), **cardinal orientation**, and
-   **per-side flat/tab/hole → `tabs_x/tabs_y`** (non-flat count on left+right vs top+bottom).
+   **per-side flat/tab/hole → `tabs_x/tabs_y`** (count of outward **tab** sides — holes/flats
+   excluded — on left+right vs top+bottom).
    This is the principled replacement for the fill-ratio tab heuristic. *No fill-ratio fallback
    ships.* If neither method clears the gate, the remedy is better edge construction (the
    root-cause fix), not a fallback — we'd revisit with data before shipping.

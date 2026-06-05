@@ -28,7 +28,7 @@ import numpy as np
 from .config import MatcherConfig
 from .payload import MatchPayload
 from .pipeline import find_piece_in_template_bgr
-from .segmentation import foreground_mask
+from .segmentation import border_foreground_fraction, foreground_mask
 
 # Padding around each detected region before solving, so a tight bbox doesn't
 # clip tabs. Single source of truth — no consumer re-hardcodes these. Starting
@@ -72,15 +72,17 @@ def _min_area(image_bgr: np.ndarray) -> int:
 def _multipiece_mask(image_bgr: np.ndarray, cfg: MatcherConfig) -> np.ndarray:
     """Foreground mask for a multi-piece photo. Reuses
     :func:`segmentation.foreground_mask` (the single source of truth for
-    foreground detection), then applies a multipiece-specific polarity guard:
-    many small pieces are a *minority* of the frame, so a >50%-foreground result
-    means the wrong side was selected and is flipped. This is intentionally a
-    coarser, area-based check than ``foreground_mask``'s per-mode polarity (the
-    threshold path's border test, the HSV path's range selection) — it is the one
-    guard that also covers HSV, where there is no border test — not a duplicate of
-    it."""
+    foreground detection), then applies a polarity guard: if the photo *border*
+    (the table) came out as foreground, the wrong side was selected, so flip.
+
+    This uses the border-fraction test (shared with the threshold path), NOT a
+    frame-area ``mean > 0.5`` test — the multipiece grids are densely packed
+    (``difficult_multipiece`` has 28 pieces), and an area test would invert a
+    correct-but-crowded mask. The border stays background even when pieces fill
+    the centre. It is the one polarity guard that also covers HSV mode, where
+    ``foreground_mask`` does no border check."""
     mask01 = foreground_mask(image_bgr, cfg)
-    if mask01.mean() > 0.5:  # mostly foreground => wrong side selected; flip it
+    if border_foreground_fraction(mask01) > 0.5:  # border selected => flip
         mask01 = (mask01 == 0).astype(np.uint8)
     return mask01
 

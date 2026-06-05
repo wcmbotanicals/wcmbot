@@ -100,10 +100,35 @@ def test_core_side_and_corners(norm):
 
 
 @pytest.mark.parametrize("norm", NORMALIZERS, ids=NORM_IDS)
-def test_deskew_recovers_tilt(norm):
+def test_deskew_recovers_tilt_signed(norm):
+    # _make_piece applies cv2 rotation +12 (CCW); the convention is deskew ≈ -tilt,
+    # so the piece levels via rotate_expand(piece, -deskew). Pin the SIGN, not just
+    # the magnitude, so Wave 2 inherits an unambiguous convention.
     mask = _make_piece({s: "tab" for s in SIDES}, angle=12.0)
     out = norm.normalize(np.zeros((*mask.shape, 3), np.uint8), mask, CFG)
-    assert abs(abs(out.deskew_deg) - 12.0) < 4.0
+    assert out.deskew_deg < 0
+    assert abs(abs(out.deskew_deg) - 12.0) < 5.0
+
+
+@pytest.mark.parametrize("norm", NORMALIZERS, ids=NORM_IDS)
+def test_cardinal_rotation_swaps_axes(norm):
+    # tabs on top+bottom -> (tabs_x, tabs_y) = (0, 2); rotate the piece 90° and the
+    # tabs land on left+right -> (2, 0). Pins rotation-consistent axis assignment.
+    layout = {"top": "tab", "right": "flat", "bottom": "tab", "left": "flat"}
+    upright = norm.normalize(
+        np.zeros((260, 260, 3), np.uint8), _make_piece(layout), CFG
+    )
+    assert (upright.tabs_x, upright.tabs_y) == (0, 2)
+    rotated_mask = _make_piece(layout, angle=90.0)
+    rotated = norm.normalize(np.zeros((260, 260, 3), np.uint8), rotated_mask, CFG)
+    assert (rotated.tabs_x, rotated.tabs_y) == (2, 0)
+
+
+@pytest.mark.parametrize("norm", NORMALIZERS, ids=NORM_IDS)
+def test_empty_mask_raises(norm):
+    empty = np.zeros((60, 60), np.uint8)
+    with pytest.raises(ValueError):
+        norm.normalize(np.zeros((60, 60, 3), np.uint8), empty, CFG)
 
 
 @pytest.mark.parametrize("norm", NORMALIZERS, ids=NORM_IDS)

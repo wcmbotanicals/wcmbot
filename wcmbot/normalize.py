@@ -72,6 +72,8 @@ class PieceNorm:
     ``side_profiles`` is ordered ``[top, right, bottom, left]``.
     """
 
+    # signed in-plane tilt (deg). Convention: level the piece with
+    # imaging.rotate_expand(piece, -deskew_deg) — verified to bring residual to 0.
     deskew_deg: float
     core_side_px: float  # measured core side length (px); registration-free
     tabs_x: int | None
@@ -80,7 +82,10 @@ class PieceNorm:
     side_profiles: list[SideType]  # [top, right, bottom, left]
     scale: float = 1.0  # relative placeholder; absolute via core_side_to_scale
     confidence: float = 0.0  # diagnostics only — NOT a fallback switch
-    orientation_deg: int = 0  # cardinal orientation estimate (0/90/180/270)
+    # PLACEHOLDER: currently always 0 (a square core is cardinally ambiguous).
+    # Wave-2 search enumerates all four cardinals (cfg.rotations), so this carries
+    # no information yet — do NOT use it as a rotation prior until it's estimated.
+    orientation_deg: int = 0
 
 
 @runtime_checkable
@@ -156,7 +161,8 @@ def _rectangularness(quad: np.ndarray) -> float:
 
 
 def _deskew_from_quad(quad: np.ndarray) -> float:
-    """In-plane tilt (deg) of the top edge, wrapped to (-45, 45]."""
+    """Signed in-plane tilt (deg) of the top edge (TL->TR), wrapped to (-45, 45].
+    The piece is leveled by ``imaging.rotate_expand(piece, -deskew)``."""
     top = quad[1] - quad[0]
     angle = float(np.degrees(np.arctan2(top[1], top[0])))
     return ((angle + 45.0) % 90.0) - 45.0
@@ -256,7 +262,11 @@ def _turning_corners(contour: np.ndarray) -> np.ndarray:
     step = max(1, n // 60)  # heading over a small window to suppress pixel noise
     fwd = np.roll(poly, -step, axis=0) - poly
     heading = np.unwrap(np.arctan2(fwd[:, 1], fwd[:, 0]))
-    turn = np.diff(heading, append=heading[:1] + 2 * np.pi * np.sign(heading[-1]))
+    # close the loop: the heading completes one full ±2π turn, so the wrap term
+    # follows the winding sign (heading[-1] - heading[0]), not heading[-1] alone.
+    turn = np.diff(
+        heading, append=heading[:1] + 2 * np.pi * np.sign(heading[-1] - heading[0])
+    )
     turn = _wrap_smooth(turn, sigma=max(2.0, n / 120.0))
     if turn.sum() < 0:  # make convex corners positive regardless of winding
         turn = -turn
