@@ -20,15 +20,16 @@ from __future__ import annotations
 import numpy as np
 
 from ..config import MatcherConfig
-from ..geometry import GridRegistration
 from ..normalize import PieceNorm
-from ..payload import Match
+from ..payload import Match, PreparedTemplate
 from .backend import CorrelationBackend
 from .representation import Representation
 
 
 class ClassicalEngine:
     """Representation + backend + single-pass cardinal/scale/tilt search.
+    Constructed with the prepared template: builds the template correlation field
+    once from ``template.rgb`` and keeps ``template.grid`` for D-axis scoring.
     TODO(Wave 2): implement ``search`` returning ranked ``Match`` candidates,
     deduped, with grid scoring per the chosen D-axis."""
 
@@ -36,15 +37,15 @@ class ClassicalEngine:
         self,
         representation: Representation,
         backend: CorrelationBackend,
-        grid: GridRegistration,
+        template: PreparedTemplate,
     ) -> None:
         self.representation = representation
         self.backend = backend
-        self.grid = grid
+        self.template = template
+        # TODO(Wave 2): self.field = representation.template_field(template.rgb)
 
     def search(
         self,
-        template_field: np.ndarray,
         piece_rgb: np.ndarray,
         piece_mask: np.ndarray,
         norm: PieceNorm,

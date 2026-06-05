@@ -1,16 +1,17 @@
 """wcmbot — match a jigsaw-piece photo to its (row, col, rotation) in a template.
 
-Public API re-exports (stable signatures so the app + gate stay simple). Heavy
+Public API re-exports (signatures evolve freely; see ``pipeline``). Heavy
 submodules import lazily within ``pipeline``/``matching`` to keep import light on
 HF CPU.
 """
 
 from . import _version
 from .config import MatcherConfig, SegmentationConfig, build_matcher_config
-from .payload import Match, MatchPayload, format_match_summary
+from .payload import Match, MatchPayload, PreparedTemplate, format_match_summary
 from .pipeline import (
+    find_piece,
     find_piece_in_template,
-    find_piece_in_template_bgr,
+    prepare_template,
     render_primary_views,
 )
 from .templates import (
@@ -29,9 +30,11 @@ __all__ = [
     "build_matcher_config",
     "Match",
     "MatchPayload",
+    "PreparedTemplate",
     "format_match_summary",
+    "prepare_template",
+    "find_piece",
     "find_piece_in_template",
-    "find_piece_in_template_bgr",
     "render_primary_views",
     "TemplateRegistry",
     "TemplateSpec",

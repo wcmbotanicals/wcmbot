@@ -32,7 +32,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from wcmbot import MatcherConfig, find_piece_in_template
+from wcmbot import MatcherConfig, PreparedTemplate, find_piece, prepare_template
 from wcmbot.imaging import load_bgr
 from wcmbot.multipiece import iter_multipiece_payloads
 from wcmbot.templates import config_for_spec, load_template_registry
@@ -121,17 +121,20 @@ class SingleResult:
 def run_singles(jitter: float = 0.0) -> list[SingleResult]:
     cases = load_singles()
     results: list[SingleResult] = []
+    prepared: dict[
+        str, PreparedTemplate
+    ] = {}  # once per template (singles solve at rotation 0)
     for c in cases:
         spec = REGISTRY.get(c.template_id)
         cfg = config_for(c.template_id)
         piece_path = os.path.join(os.fspath(spec.piece_dirs[0]), c.piece)
         t = time.time()
         try:
-            payload = find_piece_in_template(
-                piece_image_path=piece_path,
-                template_image_path=os.fspath(spec.template_path),
-                matcher_config=cfg,
-            )
+            if c.template_id not in prepared:
+                prepared[c.template_id] = prepare_template(
+                    load_bgr(os.fspath(spec.template_path)), cfg
+                )
+            payload = find_piece(load_bgr(piece_path), prepared[c.template_id], cfg)
             dt = time.time() - t
             top = payload.matches[0]
             ok = (
@@ -194,7 +197,10 @@ def run_multipiece() -> list[GridResult]:
     template_id = spec_data["template_id"]
     spec = REGISTRY.get(template_id)
     cfg = config_for(template_id)
-    tmpl = os.fspath(spec.template_path)
+    # Prepare the template once (multipiece solves at the registry default_rotation).
+    prepared = prepare_template(
+        load_bgr(os.fspath(spec.template_path)), cfg, rotation=spec.default_rotation
+    )
     results: list[GridResult] = []
 
     for grid_fn, info in spec_data["grids"].items():
@@ -212,9 +218,7 @@ def run_multipiece() -> list[GridResult]:
             detected = 0
             # Multipiece crop+solve is owned by iter_multipiece_payloads; the
             # harness only consumes payloads and scores the set-match.
-            for idx, payload in iter_multipiece_payloads(
-                grid_bgr, tmpl, cfg, template_rotation=spec.default_rotation
-            ):
+            for idx, payload in iter_multipiece_payloads(grid_bgr, prepared, cfg):
                 detected += 1
                 top = payload.matches[0]
                 placed.append((top.row, top.col))

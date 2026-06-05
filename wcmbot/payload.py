@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .geometry import GridRegistration
+
 
 @dataclass(slots=True)
 class Match:
@@ -74,6 +76,21 @@ class MultipieceRegion:
     bbox: tuple[int, int, int, int]  # x, y, w, h
     contour: np.ndarray
     area: float
+
+
+@dataclass(slots=True)
+class PreparedTemplate:
+    """A template prepared **once** for matching: border-cropped + cardinally
+    rotated RGB plus its grid registration. Representation-independent — the
+    correlation field is built by the engine from ``rgb``, so a bake-off over
+    representations reuses one prepared template. Produced by
+    ``pipeline.prepare_template``; consumed by ``find_piece`` / the engine /
+    ``iter_multipiece_payloads``.
+    """
+
+    rgb: np.ndarray  # cropped + rotated template, RGB
+    grid: GridRegistration
+    shape: tuple[int, int]  # (H, W) of rgb
 
 
 def format_match_summary(payload: MatchPayload, match_index: int) -> str:

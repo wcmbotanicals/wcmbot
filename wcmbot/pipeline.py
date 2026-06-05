@@ -1,68 +1,91 @@
-"""Single-piece orchestration: segment -> normalize -> search -> MatchPayload.
+"""Single-piece orchestration: prepare the template once, then match pieces.
 
-**Wave-0 scaffold (Wave-2 wiring).** These are the public entry points the app
-and the gate call. Signatures are NOT frozen — they are reworked freely as the
-rebuild improves (no backward-compatibility obligation; legacy is in ``old/``).
-The body is wired in Wave 2 once segmentation/normalize/search land.
+**Functional core, imperative shell.** Disk IO happens only at the edges; the
+matching core works on in-memory arrays. The template is loaded + prepared
+**once** (border-crop -> cardinal rotation -> grid registration) into a
+:class:`~wcmbot.payload.PreparedTemplate`, and every piece then matches against
+that bundle. This kills the per-piece template reload/recrop/rerotate the
+multipiece loop used to pay (once per region) and removes template-path/rotation
+threading from the matching API.
 
-**Preserved-API params deleted (inertia review).** The legacy per-call knobs are
-gone — nothing is kept for old callers:
-  - ``tabs_x``/``tabs_y`` (manual tab-count overrides) — dead under deterministic
-    ``normalize``, which derives tabs from the contour.
-  - ``infer_tabs`` (param) — duplicated ``cfg.infer_tabs``; the config field is the
-    single tab-inference channel.
-  - ``auto_align`` (bool) — deskew is intrinsic to ``normalize`` (it *replaces* the
-    legacy Hough auto-align), so the toggle was vestigial.
+**Wave-0 scaffold (Wave-2 wiring).** ``prepare_template`` is real (its primitives
+exist); the per-piece ``find_piece`` body + engine land in Wave 2. Public
+signatures are NOT frozen — reworked freely (no backward-compat; legacy in ``old/``).
 
-``template_rotation`` stays a per-call arg on purpose — it is NOT a config
-constant. The singles solve every template at rotation 0 (sample_puzzle's registry
-``default_rotation`` of 180 is a display default, not the single-piece ground-truth
-orientation), while multipiece passes the template's ``default_rotation``. The same
-``MatcherConfig`` serves both, so the orientation has to travel per call.
+**Preserved-API params deleted (inertia review).** The legacy per-call knobs
+(``tabs_x``/``tabs_y``, the ``infer_tabs`` param, ``auto_align``) are gone — tabs
++ deskew are intrinsic to ``normalize``; tab inference is toggled by
+``cfg.infer_tabs``. ``template_rotation`` is resolved **once** at
+``prepare_template`` (the boundary), not threaded per match: singles prepare at
+rotation 0, multipiece at the template's registry ``default_rotation``, so the same
+``MatcherConfig`` serves both.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
-from .config import MatcherConfig
-from .imaging import load_bgr
-from .payload import MatchPayload
+from .config import MatcherConfig, build_matcher_config
+from .geometry import register_grid
+from .imaging import bgr_to_rgb, crop_border, load_bgr, rotate_quadrant
+from .payload import MatchPayload, PreparedTemplate
+
+
+def prepare_template(
+    template_bgr: np.ndarray,
+    cfg: MatcherConfig,
+    *,
+    rotation: int = 0,
+) -> PreparedTemplate:
+    """Border-crop, cardinally rotate, and grid-register a template **once**.
+
+    Resolves all template-side, piece-independent work at the boundary so every
+    piece can match against the returned bundle without redoing it. ``rotation``
+    is a cardinal multiple of 90 (singles use 0; multipiece passes the template's
+    registry ``default_rotation``). The result is **representation-independent**
+    (the correlation field is owned/built by the engine from ``rgb``), so a Wave-2
+    bake-off over representations prepares the template only once.
+    """
+    cropped = crop_border(template_bgr, cfg.crop_x, cfg.crop_y)
+    rgb = bgr_to_rgb(rotate_quadrant(cropped, rotation))
+    h, w = rgb.shape[:2]
+    return PreparedTemplate(rgb=rgb, grid=register_grid((h, w), cfg), shape=(h, w))
+
+
+def find_piece(
+    piece_bgr: np.ndarray,
+    template: PreparedTemplate,
+    cfg: MatcherConfig,
+) -> MatchPayload:
+    """Match one piece (BGR array) against an already-:func:`prepare_template`-d
+    template. The array-based matching core — no disk IO, no template prep. Public API.
+
+    TODO(Wave 2): segment -> normalize -> ``engine = get_engine(cfg, template)`` ->
+    ``engine.search(piece_rgb, piece_mask, norm, cfg)`` -> assemble MatchPayload.
+    One committed method per stage; no fallbacks.
+    """
+    raise NotImplementedError("Wave 2: find_piece orchestration")
 
 
 def find_piece_in_template(
-    piece_image_path: str,
-    template_image_path: str,
+    piece_path: str,
+    template_path: str,
     *,
-    template_rotation: int | None = None,
+    template_rotation: int = 0,
     matcher_config: MatcherConfig | None = None,
 ) -> MatchPayload:
-    """Locate a single piece within the template. Public API."""
-    piece_bgr = load_bgr(piece_image_path)
-    return find_piece_in_template_bgr(
-        piece_bgr,
-        template_image_path,
-        template_rotation=template_rotation,
-        matcher_config=matcher_config,
-    )
+    """Convenience shell over :func:`find_piece` for path inputs (CLI / one-off):
+    load both images, prepare the template, match. Public API.
 
-
-def find_piece_in_template_bgr(
-    piece_bgr: np.ndarray,
-    template_image_path: str,
-    *,
-    template_rotation: int | None = None,
-    matcher_config: MatcherConfig | None = None,
-) -> MatchPayload:
-    """Like :func:`find_piece_in_template` but takes a BGR array (avoids disk IO
-    when solving multipiece grids). Public API.
-
-    TODO(Wave 2): resolve config (``matcher_config or build_matcher_config()``);
-    load + border-crop template, apply ``template_rotation`` -> segment ->
-    normalize -> register grid -> engine.search -> assemble MatchPayload. One
-    committed method per stage; no fallbacks.
+    For batch work that reuses one template (multipiece, the singles gate), call
+    :func:`prepare_template` once and :func:`find_piece` per piece instead of
+    paying the load + prepare cost on every call.
     """
-    raise NotImplementedError("Wave 2: find_piece_in_template_bgr orchestration")
+    cfg = matcher_config or build_matcher_config()
+    template = prepare_template(
+        load_bgr(template_path), cfg, rotation=template_rotation
+    )
+    return find_piece(load_bgr(piece_path), template, cfg)
 
 
 def render_primary_views(

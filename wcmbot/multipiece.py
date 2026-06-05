@@ -10,8 +10,9 @@ the legacy ``median(h)*0.6`` row-clustering is demoted to presentation.
 
 **Ownership boundary (do not re-duplicate):** the crop-and-solve loop lives ONLY
 here. ``iter_multipiece_payloads`` crops each region from the in-memory BGR array
-and solves it via ``pipeline.find_piece_in_template_bgr`` — no temp-file
-round-trips, and the pad math is defined once (below). Consumers (the eval
+and matches it via ``pipeline.find_piece`` against a template the caller prepared
+**once** (``pipeline.prepare_template``) — no temp-file round-trips, no per-region
+template reload, and the pad math is defined once (below). Consumers (the eval
 harness, the gate tests, the app) **call this**; they never re-implement region
 cropping, the pad constant, or the per-piece solve. The harness owns only the
 set-match *scorer*.
@@ -25,8 +26,8 @@ import cv2
 import numpy as np
 
 from .config import MatcherConfig
-from .payload import MatchPayload, MultipieceRegion
-from .pipeline import find_piece_in_template_bgr
+from .payload import MatchPayload, MultipieceRegion, PreparedTemplate
+from .pipeline import find_piece
 from .segmentation import border_foreground_fraction, foreground_mask
 
 # Padding around each detected region before solving, so a tight bbox doesn't
@@ -190,25 +191,18 @@ def _padded_region_crop(
 
 def iter_multipiece_payloads(
     image_bgr: np.ndarray,
-    template_image_path: str,
+    template: PreparedTemplate,
     cfg: MatcherConfig,
-    *,
-    template_rotation: int | None = None,
 ) -> Iterator[tuple[int, MatchPayload]]:
     """Yield ``(region_index, MatchPayload)`` for each detected piece.
 
     Detects regions, then for each crops the in-memory BGR array (padded) and
-    runs the single-piece pipeline via ``find_piece_in_template_bgr``. This is
-    the single home for multipiece crop+solve; ``region_index`` is 1-based and
-    placement order is cosmetic.
+    matches it against the caller's already-prepared ``template`` via
+    ``find_piece`` (no per-region template reload). This is the single home for
+    multipiece crop+solve; ``region_index`` is 1-based and placement order is
+    cosmetic.
     """
     regions, _ = find_multipiece_regions(image_bgr, cfg)
     for idx, region in enumerate(regions, start=1):
         crop_bgr = _padded_region_crop(image_bgr, region.bbox)
-        payload = find_piece_in_template_bgr(
-            crop_bgr,
-            template_image_path,
-            template_rotation=template_rotation,
-            matcher_config=cfg,
-        )
-        yield idx, payload
+        yield idx, find_piece(crop_bgr, template, cfg)

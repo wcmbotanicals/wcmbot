@@ -78,13 +78,16 @@ compatible with our GPL-3.0).
 ## Key data structures (stable API)
 
 Current structures (likely to change substantially in rebuild, but good to know):
-- `MatchPayload`: `template_rgb, template_field/bin, piece_rgb, piece_mask, piece_field/bin,
-  matches: list[Match], template_shape, auto_align_deg, tabs_x, tabs_y, tabs_inferred`.
-- `Match` (per candidate dict/dataclass): `score, score_raw, grid_score, rot, scale, tabs_x,
-  tabs_y, tl, br, center, row, col, contours`. `row`/`col` are **1-indexed**.
-- Public entry points: `find_piece_in_template(...)`, `find_piece_in_template_bgr(...)`,
-  `build_matcher_config(overrides)`, `render_primary_views(payload, idx)`, `format_match_summary`.
-- Templates: `wcmbot/template_settings.py::load_template_registry()` → `TemplateSpec`
+- `MatchPayload`: `template_rgb, template_field, piece_rgb, piece_mask, piece_field,
+  matches: list[Match], template_shape, deskew_deg, tabs_x, tabs_y, tabs_inferred`.
+- `Match` (dataclass): `score, score_raw, grid_score, rot, scale, tl, br, center, row, col,
+  contours`. `row`/`col` are **1-indexed**; tab counts are per-piece, so they live on `MatchPayload`.
+- `PreparedTemplate` (rebuild): `rgb, grid, shape` — a template prepared once (crop+rotate+register).
+- Public entry points (rebuild): `prepare_template(template_bgr, cfg, *, rotation=0)`,
+  `find_piece(piece_bgr, prepared, cfg)`, `find_piece_in_template(piece_path, template_path, ...)`
+  (path convenience shell), `build_matcher_config(overrides)`, `render_primary_views(payload, idx)`,
+  `format_match_summary`.
+- Templates: `wcmbot/templates.py::load_template_registry()` → `TemplateSpec`
   (rows/cols, crop_x/y, default_rotation, auto_align_default, export_width_cm, matcher_overrides).
 
 ## Commands

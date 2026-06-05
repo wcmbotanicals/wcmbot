@@ -14,9 +14,8 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 
 from ..config import MatcherConfig
-from ..geometry import GridRegistration
 from ..normalize import PieceNorm
-from ..payload import Match
+from ..payload import Match, PreparedTemplate
 from .backend import CorrelationBackend, OpenCVBackend, TorchBackend
 from .representation import Representation, get_representation
 
@@ -33,13 +32,15 @@ __all__ = [
 
 @runtime_checkable
 class MatchEngine(Protocol):
-    """An engine is constructed with its :class:`~wcmbot.geometry.GridRegistration`
-    (it needs grid geometry for D-axis scoring), so ``search`` does not take one —
-    see :func:`get_engine`. A future ``AIEngine`` implements this same protocol."""
+    """An engine is constructed with the :class:`~wcmbot.payload.PreparedTemplate`
+    it matches against (see :func:`get_engine`): it owns the template-side
+    correlation **field** (built once from ``template.rgb`` via its
+    ``Representation``) and keeps ``template.grid`` for D-axis scoring, so
+    ``search`` takes only piece-side inputs. A future ``AIEngine`` implements this
+    same protocol."""
 
     def search(
         self,
-        template_field: np.ndarray,
         piece_rgb: np.ndarray,
         piece_mask: np.ndarray,
         norm: PieceNorm,
@@ -49,8 +50,9 @@ class MatchEngine(Protocol):
         ...
 
 
-def get_engine(cfg: MatcherConfig, grid: GridRegistration) -> MatchEngine:
+def get_engine(cfg: MatcherConfig, template: PreparedTemplate) -> MatchEngine:
     """Resolve the engine for ``cfg.engine`` (e.g. 'classical', later 'ai'),
-    constructed with the template's grid registration. ``pipeline`` builds
-    ``grid`` via :func:`geometry.register_grid` and passes it here."""
+    constructed with the prepared template — the engine builds its correlation
+    field once from ``template.rgb`` and keeps ``template.grid``. ``find_piece``
+    builds ``template`` via :func:`pipeline.prepare_template` and passes it here."""
     raise NotImplementedError("Wave 2: get_engine")

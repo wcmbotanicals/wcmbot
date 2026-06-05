@@ -16,6 +16,7 @@ from wcmbot import (
     config_for_spec,
     format_match_summary,
     load_template_registry,
+    prepare_template,
 )
 from wcmbot.config import COLS, ROWS
 from wcmbot.imaging import crop_border, rotate_expand, rotate_quadrant, to_bgr
@@ -115,6 +116,19 @@ def test_crop_border_symmetric():
         crop_border(img, 60, 0)
     with pytest.raises(ValueError):
         crop_border(img, -1, 0)
+
+
+# --- pipeline (prepare_template) ------------------------------------------- #
+def test_prepare_template_crops_rotates_registers():
+    cfg = build_matcher_config({"crop_x": 5, "crop_y": 7, "cols": 36, "rows": 28})
+    template_bgr = np.zeros((100, 120, 3), np.uint8)  # (H, W)
+    prepared = prepare_template(template_bgr, cfg)  # rotation 0
+    assert prepared.shape == (86, 110)  # cropped: (100 - 2*7, 120 - 2*5)
+    assert prepared.rgb.shape == (86, 110, 3)
+    assert (prepared.grid.cols, prepared.grid.rows) == (36, 28)
+    # a 90° cardinal rotation swaps the cropped extent's H/W
+    rotated = prepare_template(template_bgr, cfg, rotation=90)
+    assert rotated.shape == (110, 86)
 
 
 # --- payload --------------------------------------------------------------- #

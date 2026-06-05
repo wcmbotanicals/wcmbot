@@ -140,33 +140,45 @@ tests/
   **diagnostics/validation only, never a runtime fallback switch** (see "No fallbacks").
 - **`Representation`**: `template_field(rgb) -> ndarray`, `piece_pattern(rgb, mask) -> (pattern, mask)`.
 - **`CorrelationBackend`**: `match(field, pattern, mask) -> score_map` (NCC-style); OpenCV & Torch.
-- **`MatchEngine`**: ties Representation+Backend+search. It is **constructed with its
-  `GridRegistration`** (it needs grid geometry for D-axis scoring): `get_engine(cfg, grid)`, where
-  `pipeline` builds `grid` via `geometry.register_grid(template_shape, cfg)` and passes it in. So
-  `search(template_field, piece_rgb, piece_mask, norm, cfg)` takes no grid. A future `AIEngine`
-  implements the same protocol, so feature-matching can be reintroduced without touching `pipeline.py`.
+- **`MatchEngine`**: ties Representation+Backend+search. It is **constructed with the
+  `PreparedTemplate`** it matches against: `get_engine(cfg, prepared)`. The engine builds its
+  template-side correlation **field once** from `prepared.rgb` (via its Representation) and keeps
+  `prepared.grid` for D-axis scoring, so `search(piece_rgb, piece_mask, norm, cfg)` takes only
+  piece-side inputs — no `template_field`, no grid. A future `AIEngine` implements the same protocol,
+  so feature-matching can be reintroduced without touching `pipeline.py`.
+- **`PreparedTemplate` + `prepare_template` (functional core / imperative shell).** Disk IO lives
+  only at the edges; the matching core takes arrays. `pipeline.prepare_template(template_bgr, cfg, *,
+  rotation=0)` resolves all template-side, piece-independent work **once** — border-crop
+  (`crop_x`/`crop_y`) → cardinal rotation → grid registration — into a `PreparedTemplate{rgb, grid,
+  shape}`. It is **representation-independent** (the field is engine-owned), so the Wave-2 bake-off
+  prepares the template once total. This kills the per-region template reload/recrop/rerotate the
+  multipiece loop used to pay, and is why `template_rotation` is a `prepare_template` arg resolved at
+  the boundary, not a per-match param (singles prepare at 0, multipiece at `default_rotation`).
 - **Public API — signatures aggressively reworked with no interest in backward
   compatibility.** Nothing is preserved for legacy callers' sake (the legacy app
   lives in `old/`); names/signatures change freely whenever the rebuild is cleaner
-  for it. The current entry points are
-  `find_piece_in_template(piece_path, template_path, *, template_rotation=None,
-  matcher_config=None) -> MatchPayload`
-  plus `find_piece_in_template_bgr(...)`, `build_matcher_config(overrides)`,
-  `render_primary_views(payload, idx)`, `format_match_summary(...)` — and these are
-  expected to keep evolving (e.g. `knobs`→`tabs` was renamed wholesale; the inertia
-  review then **deleted** the preserved-API `tabs_x`/`tabs_y`/`auto_align`/`infer_tabs`
-  params and renamed `MatchPayload.auto_align_deg`→`deskew_deg`).
+  for it. The entry points are the **array core** `find_piece(piece_bgr, prepared, cfg) ->
+  MatchPayload` + `prepare_template(template_bgr, cfg, *, rotation=0) -> PreparedTemplate`, with a
+  thin path **convenience shell** `find_piece_in_template(piece_path, template_path, *,
+  template_rotation=0, matcher_config=None)` (loads both + prepares + matches) for CLI/one-off use —
+  plus `build_matcher_config(overrides)`, `render_primary_views(payload, idx)`,
+  `format_match_summary(...)`. These keep evolving (e.g. `knobs`→`tabs` renamed wholesale; the
+  inertia review **deleted** the preserved-API `tabs_x`/`tabs_y`/`auto_align`/`infer_tabs` params and
+  renamed `MatchPayload.auto_align_deg`→`deskew_deg`; the array-core refactor **dropped
+  `find_piece_in_template_bgr`** — the path/array split collapsed once the template became a prepared
+  array bundle).
 
 ### Ownership boundaries (single source of truth — so parallel agents don't re-duplicate)
 
 Each piece of logic lives in exactly one place; consumers call it, never re-implement it.
 
-- **Multipiece crop + per-piece solve** → `multipiece.iter_multipiece_payloads` only. It crops
-  each region from the in-memory BGR array and solves via `find_piece_in_template_bgr` (no
-  temp-file round-trips). The pad constants (`PAD_FRACTION`/`PAD_MIN_PX`) and the future
-  min-area/clustering thresholds are defined once here (starting references; Wave-1 D may
-  re-derive or promote to `MatcherConfig`). The harness/tests/app **consume** it; the harness
-  owns only the set-match *scorer* (`set_match_count`).
+- **Multipiece crop + per-piece solve** → `multipiece.iter_multipiece_payloads(image_bgr, prepared,
+  cfg)` only. The caller prepares the template **once** (`prepare_template`); this crops each region
+  from the in-memory BGR array and solves via `find_piece` against that prepared bundle (no temp-file
+  round-trips, no per-region template reload). The pad constants (`PAD_FRACTION`/`PAD_MIN_PX`) and the
+  future min-area/clustering thresholds are defined once here (starting references; Wave-1 D may
+  re-derive or promote to `MatcherConfig`). The harness/tests/app **consume** it; the harness owns
+  only the set-match *scorer* (`set_match_count`).
 - **Registry → `MatcherConfig`** → `templates.config_for_spec(spec)` only (the `{rows, cols,
   crop_x, crop_y, **overrides}` merge). App, harness, and gate all call it.
 - **Image IO + colour conversion** → `imaging.py` (`load_bgr`, `to_bgr`, `rgb_to_bgr`,
@@ -495,7 +507,7 @@ Contracts above are fixed in Wave 0 so later waves run against stable interfaces
 - **Inertia review pass 2 (duplication) — folded in:**
   - Multipiece crop+solve de-duplicated: the loop (was copied verbatim in the harness *and* the
     gate test, with a hardcoded pad + temp-PNG disk IO) now lives only in
-    `multipiece.iter_multipiece_payloads` (in-memory BGR + `find_piece_in_template_bgr`); the harness
+    `multipiece.iter_multipiece_payloads` (in-memory BGR + `find_piece`); the harness
     and test consume it. Pad constants (`PAD_FRACTION`/`PAD_MIN_PX`) defined once there.
   - `templates.config_for_spec()` is now the sole registry→`MatcherConfig` builder; image loading
     goes through `imaging.load_bgr` (no `PIL.Image`/`cvtColor` detours).
@@ -565,9 +577,19 @@ freely (no backward-compatibility obligation; see Key contracts).
 deterministic `normalize`), the `infer_tabs` param (duplicated `cfg.infer_tabs`), and `auto_align`
 (deskew is intrinsic to `normalize`); `MatchPayload.auto_align_deg`→`deskew_deg` for the same reason.
 There is no backward-compat obligation, so the rewrite just does the best thing here rather than
-carrying a hedge. `template_rotation` is **kept** as a per-call arg (deliberately *not* folded into
-config): the singles solve every template at rotation 0 while multipiece passes the template's
-`default_rotation`, so a single shared `MatcherConfig` can't carry it — it is a real input, not cruft.
+carrying a hedge. `template_rotation` is **kept** as a real input but resolved **once at the
+boundary** by `prepare_template` (not folded into config, not threaded per match): the singles
+prepare every template at rotation 0 while multipiece prepares at the template's `default_rotation`,
+so a single shared `MatcherConfig` can't carry it — see the `PreparedTemplate` contract above.
+
+**Array-core / prepare-once refactor (post-review, user-driven):** IO moved to the edges. The
+template is loaded + prepared **once** into a `PreparedTemplate` (`prepare_template`), and the
+matching core is the array-based `find_piece(piece_bgr, prepared, cfg)`; the path-based
+`find_piece_in_template` is now a thin convenience shell and `find_piece_in_template_bgr` is gone.
+This removes the per-region template reload/recrop/rerotate the multipiece loop paid (once per piece)
+and the template-path/rotation threading; the harness/gate now prepare each template once and loop
+`find_piece`. Negligible memory cost (one held template vs repeated alloc/free); a clear compute win.
+
 **Known robustness limitations for the Wave-2 bake-off to stress:** Method Z corner detection can
 let a hole-mouth near a corner displace a true corner under NMS (no spacing-validity check yet);
 `_order_quad` is ambiguous for a ~45° diamond tilt.
