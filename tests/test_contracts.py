@@ -147,12 +147,12 @@ def test_format_match_summary():
         tabs_x=1,
         tabs_y=1,
         tabs_inferred=True,
-        auto_align_deg=2.5,
+        deskew_deg=2.5,
     )
     summary = format_match_summary(payload, 0)
     assert "row 7, col 25" in summary
     assert "Tabs inferred: 1 x 1" in summary
-    assert "Auto-align" in summary
+    assert "Deskew" in summary
 
 
 def test_format_match_summary_no_matches():

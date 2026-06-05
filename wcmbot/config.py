@@ -41,6 +41,8 @@ class SegmentationConfig:
 
     mode: SegMode = "auto"
     hsv_ranges: list[tuple[list[int], list[int]]] | None = None
+    # Morphology defaults — legacy starting references (7 / 2 / 2); the Wave-2
+    # harness re-derives them. Nothing grandfathered.
     kernel_size: int = 7
     open_iters: int = 2
     close_iters: int = 2
@@ -56,8 +58,10 @@ class MatcherConfig:
     crop_x: int = 0
     crop_y: int = 0
     # --- search (tight, deterministic; front-end supplies scale/tilt/tabs) ---
-    # (0.92, 1.08) is the legacy ±8% sweep as a STARTING REFERENCE only; Wave-2 sizes
-    # the refine window to the corner-derived scale's measured error, not this default.
+    # A tight ±8% refine around the front-end's deterministic scale — NOT a ported
+    # value: the legacy code ran a coarse ±20% linspace(0.8, 1.2, 11) sweep, now
+    # replaced by corner-derived scale + this refine. (0.92, 1.08) is only a
+    # starting reference; Wave-2 sizes the window to the measured corner-scale error.
     scale_window: tuple[float, float] = (0.92, 1.08)  # ± refine around est scale
     rotations: tuple[int, ...] = (0, 90, 180, 270)
     tilt_degrees: float = 0.0  # ± tilt search range (0 = rely on deskew)

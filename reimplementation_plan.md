@@ -149,11 +149,13 @@ tests/
   compatibility.** Nothing is preserved for legacy callers' sake (the legacy app
   lives in `old/`); names/signatures change freely whenever the rebuild is cleaner
   for it. The current entry points are
-  `find_piece_in_template(piece_path, template_path, tabs_x=None, tabs_y=None,
-  auto_align=False, infer_tabs=None, template_rotation=None, matcher_config=None) -> MatchPayload`
+  `find_piece_in_template(piece_path, template_path, *, template_rotation=None,
+  matcher_config=None) -> MatchPayload`
   plus `find_piece_in_template_bgr(...)`, `build_matcher_config(overrides)`,
   `render_primary_views(payload, idx)`, `format_match_summary(...)` — and these are
-  expected to keep evolving (e.g. `knobs`→`tabs` was renamed wholesale).
+  expected to keep evolving (e.g. `knobs`→`tabs` was renamed wholesale; the inertia
+  review then **deleted** the preserved-API `tabs_x`/`tabs_y`/`auto_align`/`infer_tabs`
+  params and renamed `MatchPayload.auto_align_deg`→`deskew_deg`).
 
 ### Ownership boundaries (single source of truth — so parallel agents don't re-duplicate)
 
@@ -534,7 +536,7 @@ gate stays xfail; real-piece behaviour is validated at Wave-2 integration):
 `TAB_WIDTH_FRAC`). The "stable/frozen public API" framing was **dropped** — signatures are reworked
 freely (no backward-compatibility obligation; see Key contracts).
 
-**Two reviews run + folded** (history shows the effect in `07eef6b`):
+**Three reviews run + folded** (history shows each review's effect in its follow-up commit):
 - *Review 1 — inertia/poor-rework (Sonnet, whole-rebuild scope, preserved-API as priority smell):*
   removed dead `pipeline._cfg`; **flagged the preserved-API per-call params** (`auto_align`,
   `tabs_x`/`tabs_y`, `infer_tabs` param vs `cfg.infer_tabs`) as an **open Wave-2 prune decision**
@@ -547,10 +549,25 @@ freely (no backward-compatibility obligation; see Key contracts).
   grass grids); `fill_holes` is corner-safe; turning-angle loop-closure follows the winding sign;
   **deskew convention pinned** (level via `rotate_expand(piece, -deskew)`); added signed-deskew,
   cardinal-rotation, empty-mask, corner-fill, and clipped-overlay tests.
+- *Review 3 — inertia/rework (Opus, fresh-eyes two-pass: judge the new code first, then diff `old/`):*
+  low residual inertia confirmed. Applied: **deleted the preserved-API params** (above) +
+  `auto_align_deg`→`deskew_deg`; corrected a wrong provenance comment (`scale_window` was labelled the
+  "legacy ±8% sweep" — the legacy sweep was actually ±20% `linspace(0.8,1.2,11)`; the ±8% refine is
+  new); annotated the ported `SegmentationConfig` morphology defaults + `_RESAMPLE_N` as starting
+  references at their definition sites; **moved `MultipieceRegion`→`payload.py`** so `viz` no longer
+  transitively imports the solver via `multipiece`; dropped stale "stable signatures" wording in
+  `__init__`/`pipeline`. Caught + rejected one review over-reach (folding `template_rotation` into
+  config would have silently rotated the 14 sample singles 180°). Deferred to Wave 2: `_order_quad`
+  hardening and deleting the watershed loser (both already tracked above).
 
-**Open decision carried to Wave 2 (for user):** whether to **delete** the preserved-API params
-(`auto_align`, `tabs_x`/`tabs_y`, `infer_tabs` param) from the public `find_piece_in_template[_bgr]`
-signatures — deskew/tabs are now intrinsic to `normalize`, so they are strong cruft candidates.
+**Preserved-API params deleted (inertia review, applied — no user sign-off needed):** the public
+`find_piece_in_template[_bgr]` signatures dropped `tabs_x`/`tabs_y` (manual overrides, dead under
+deterministic `normalize`), the `infer_tabs` param (duplicated `cfg.infer_tabs`), and `auto_align`
+(deskew is intrinsic to `normalize`); `MatchPayload.auto_align_deg`→`deskew_deg` for the same reason.
+There is no backward-compat obligation, so the rewrite just does the best thing here rather than
+carrying a hedge. `template_rotation` is **kept** as a per-call arg (deliberately *not* folded into
+config): the singles solve every template at rotation 0 while multipiece passes the template's
+`default_rotation`, so a single shared `MatcherConfig` can't carry it — it is a real input, not cruft.
 **Known robustness limitations for the Wave-2 bake-off to stress:** Method Z corner detection can
 let a hole-mouth near a corner displace a true corner under NMS (no spacing-validity check yet);
 `_order_quad` is ambiguous for a ~45° diamond tilt.

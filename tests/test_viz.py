@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from wcmbot.multipiece import MultipieceRegion
-from wcmbot.payload import Match
+from wcmbot.payload import Match, MultipieceRegion
 from wcmbot.viz import (
     DEFAULT_GRID_MARGIN,
     build_multipiece_overview,

@@ -20,13 +20,12 @@ set-match *scorer*.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass
 
 import cv2
 import numpy as np
 
 from .config import MatcherConfig
-from .payload import MatchPayload
+from .payload import MatchPayload, MultipieceRegion
 from .pipeline import find_piece_in_template_bgr
 from .segmentation import border_foreground_fraction, foreground_mask
 
@@ -54,13 +53,6 @@ WATERSHED_PEAK_FRAC = 0.5
 # it is correctness-irrelevant and a low-priority re-derive candidate, not a
 # grandfathered heuristic that affects placement.
 ROW_CLUSTER_FRAC = 0.6
-
-
-@dataclass(slots=True)
-class MultipieceRegion:
-    bbox: tuple[int, int, int, int]  # x, y, w, h
-    contour: np.ndarray
-    area: float
 
 
 def _min_area(image_bgr: np.ndarray) -> int:
@@ -216,8 +208,6 @@ def iter_multipiece_payloads(
         payload = find_piece_in_template_bgr(
             crop_bgr,
             template_image_path,
-            infer_tabs=True,
-            auto_align=True,
             template_rotation=template_rotation,
             matcher_config=cfg,
         )

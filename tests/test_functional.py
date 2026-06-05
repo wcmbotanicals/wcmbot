@@ -47,10 +47,6 @@ def test_single_piece_exact(case: SingleCase):
         payload = find_piece_in_template(
             piece_image_path=piece_path,
             template_image_path=os.fspath(spec.template_path),
-            tabs_x=None,
-            tabs_y=None,
-            infer_tabs=True,
-            auto_align=True,
             matcher_config=config_for(case.template_id),
         )
     except NotImplementedError as exc:

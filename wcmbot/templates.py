@@ -27,8 +27,9 @@ class TemplateSpec:
     crop_x: int = 0
     crop_y: int = 0
     default_rotation: int = 0
-    # Wave-3 app UI default only (initial state of the auto-align checkbox); the
-    # pipeline and harness do not read this — they pass auto_align explicitly.
+    # Wave-3 app UI default only. The pipeline/harness no longer take an
+    # ``auto_align`` param (deskew is intrinsic to ``normalize``), so this is a
+    # UI-state vestige pending the Wave-3 deskew-control redesign.
     auto_align_default: bool = True
     export_width_cm: float = 66.0
     piece_dirs: tuple[Path, ...] = field(default_factory=tuple)

@@ -56,10 +56,24 @@ class MatchPayload:
     piece_field: np.ndarray
     matches: list[Match]
     template_shape: tuple[int, int]
-    auto_align_deg: float = 0.0
+    deskew_deg: float = 0.0
     tabs_x: int | None = None
     tabs_y: int | None = None
     tabs_inferred: bool = False
+
+
+@dataclass(slots=True)
+class MultipieceRegion:
+    """A detected piece region in a multi-piece photo.
+
+    A leaf data type shared by ``multipiece`` (producer) and ``viz`` (consumer);
+    it lives here, not in ``multipiece``, so presentation code can render regions
+    without importing the solver pipeline.
+    """
+
+    bbox: tuple[int, int, int, int]  # x, y, w, h
+    contour: np.ndarray
+    area: float
 
 
 def format_match_summary(payload: MatchPayload, match_index: int) -> str:
@@ -79,6 +93,6 @@ def format_match_summary(payload: MatchPayload, match_index: int) -> str:
         and payload.tabs_y is not None
     ):
         lines.append(f"Tabs inferred: {payload.tabs_x} x {payload.tabs_y}")
-    if abs(payload.auto_align_deg) >= 0.1:
-        lines.append(f"Auto-align (cw): {payload.auto_align_deg:+.1f}°")
+    if abs(payload.deskew_deg) >= 0.1:
+        lines.append(f"Deskew: {payload.deskew_deg:+.1f}°")
     return "  \n".join(lines)

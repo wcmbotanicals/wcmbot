@@ -56,7 +56,10 @@ HOLE: SideType = "hole"  # inward indent
 # A side deviates this fraction of the core side or more to count as tab/hole;
 # below it the side is flat. Wave-1 reference (clean tabs are ~0.2-0.4 of a side).
 _FLAT_DEVIATION_FRAC = 0.10
-# Contour resampling resolution for the turning-angle signature.
+# Contour resampling resolution for the turning-angle signature. The heading
+# window (~n/60), smoothing sigma (~n/120) and corner spacing (n/8) below are all
+# taken as fractions of it, so this sets the angular resolution. Wave-1 reference
+# (480 pts ≈ 0.75°/step); the harness may re-tune it in Wave 2.
 _RESAMPLE_N = 480
 
 

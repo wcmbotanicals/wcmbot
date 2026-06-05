@@ -4,7 +4,7 @@
 piece-overlay alpha compositing, multipiece overview) is ported from
 ``old/wcmbot/viz.py`` — *reuse the math, retype the code* — and adapted to the
 typed :class:`~wcmbot.payload.Match` (attribute access ``match.tl``/``match.br``/
-``match.rot``) and :class:`~wcmbot.multipiece.MultipieceRegion` (``region.contour``
+``match.rot``) and :class:`~wcmbot.payload.MultipieceRegion` (``region.contour``
 /``region.bbox``) instead of the legacy dicts.
 
 Presentation values (colours, line/label styling, dash geometry) are module-level
@@ -18,8 +18,7 @@ import cv2
 import numpy as np
 
 from .imaging import bgr_to_rgb, rgb_to_bgr, rotate_expand
-from .multipiece import MultipieceRegion
-from .payload import Match
+from .payload import Match, MultipieceRegion
 
 # --- presentation constants (named, single-sourced; not MatcherConfig) ------ #
 DEFAULT_GRID_MARGIN = 40

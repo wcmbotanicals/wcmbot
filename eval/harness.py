@@ -130,10 +130,6 @@ def run_singles(jitter: float = 0.0) -> list[SingleResult]:
             payload = find_piece_in_template(
                 piece_image_path=piece_path,
                 template_image_path=os.fspath(spec.template_path),
-                tabs_x=None,
-                tabs_y=None,
-                infer_tabs=True,
-                auto_align=True,
                 matcher_config=cfg,
             )
             dt = time.time() - t
