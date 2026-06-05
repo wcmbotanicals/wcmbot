@@ -506,5 +506,55 @@ Contracts above are fixed in Wave 0 so later waves run against stable interfaces
   (`eval/__init__.py` overselling the baseline comparison) fixed; the crop P1 it raised was the
   plan/code wording lag now reconciled above.
 
-**Next: Wave 1** — the five parallel module agents (A segmentation, B geometry, C viz,
-D multipiece, E normalize) against the now-stable contracts.
+**Wave 1 — DONE** (branch `rebuild`, commits `44bf563` + `07eef6b`; ruff clean, `pytest` =
+66 passed / 1 skipped (rembg) / 22 xfailed; harness runs end-to-end — pipeline still
+`NotImplementedError` until Wave 2). Built **inline/sequential** (not parallel agents — user
+preference for this wave), each module unit-tested against synthetic fixtures (the functional
+gate stays xfail; real-piece behaviour is validated at Wave-2 integration):
+
+- **A `segmentation.py`:** `ClassicalSegmenter` (foreground → largest-component → fill-holes →
+  smooth), `mask_boundary` (erosion-difference), optional lazy `RembgSegmenter`. `foreground_mask`
+  + `border_foreground_fraction` are the **single source** of foreground detection/polarity, reused
+  by multipiece.
+- **B `geometry.py`:** `register_grid` + cell math (non-uniform aspect, origin 0) +
+  `core_side_to_scale` (mean cell side).
+- **C `viz.py`:** grid overlay, in-place piece overlay (clip-correct), multipiece overview, vstack;
+  ported from `old/` and retyped for `Match`/`MultipieceRegion`; reuses `imaging.rotate_expand` and
+  the `imaging` RGB↔BGR helpers (no duplicate rotate/convert).
+- **D `multipiece.py`:** `find_multipiece_regions` (contour separator shipped; watershed prototype
+  behind `SEPARATION_METHOD` for the Wave-2 bake-off) + cosmetic ordering.
+- **E `normalize.py`:** Method Z (turning-angle) + Method R (Harris+best-rect) behind one
+  `PieceNormalizer`; shared corner-ordering + per-arc tab/hole/flat classification. **Tab semantics
+  locked:** a tab is an outward protrusion; `tabs_x`/`tabs_y` count tab-sides per axis (holes/flats
+  = 0) — confirmed against the ground truth + legacy scale/fill-ratio model (this is why
+  `piece_1` is (0,0)).
+
+**Rename:** `knobs`→`tabs` wholesale across code, eval data (headers/keys only; ground-truth
+*values* untouched), tests, and docs (incl. the legacy `KNOB_WIDTH_FRAC` reference →
+`TAB_WIDTH_FRAC`). The "stable/frozen public API" framing was **dropped** — signatures are reworked
+freely (no backward-compatibility obligation; see Key contracts).
+
+**Two reviews run + folded** (history shows the effect in `07eef6b`):
+- *Review 1 — inertia/poor-rework (Sonnet, whole-rebuild scope, preserved-API as priority smell):*
+  removed dead `pipeline._cfg`; **flagged the preserved-API per-call params** (`auto_align`,
+  `tabs_x`/`tabs_y`, `infer_tabs` param vs `cfg.infer_tabs`) as an **open Wave-2 prune decision**
+  (documented in `pipeline.py`); removed the watershed silent revert-to-contours (no-fallbacks);
+  corrected the `crop_x/crop_y` ownership comment + annotated `scale_window`/`ROW_CLUSTER_FRAC`;
+  pyproject now discovers subpackages; fixed stale CLAUDE.md gate paths + the README Zolver claim;
+  added the Zolver MIT credit to `normalize.py`.
+- *Review 2 — correctness (Opus):* no proven P1. Fixed latent issues before Wave 2: multipiece
+  polarity now uses the **border-fraction** test (an area test would invert the dense 25/28-piece
+  grass grids); `fill_holes` is corner-safe; turning-angle loop-closure follows the winding sign;
+  **deskew convention pinned** (level via `rotate_expand(piece, -deskew)`); added signed-deskew,
+  cardinal-rotation, empty-mask, corner-fill, and clipped-overlay tests.
+
+**Open decision carried to Wave 2 (for user):** whether to **delete** the preserved-API params
+(`auto_align`, `tabs_x`/`tabs_y`, `infer_tabs` param) from the public `find_piece_in_template[_bgr]`
+signatures — deskew/tabs are now intrinsic to `normalize`, so they are strong cruft candidates.
+**Known robustness limitations for the Wave-2 bake-off to stress:** Method Z corner detection can
+let a hole-mouth near a corner displace a true corner under NMS (no spacing-validity check yet);
+`_order_quad` is ambiguous for a ~45° diamond tilt.
+
+**Next: Wave 2 — the bake-off** (cornering Z vs R × representation B0/B1/B2 × grid-scoring D1–D4),
+`search.py` single-pass, `pipeline.py` wired (functional xfails turn live), jitter-resilience,
+adopt one combo + delete losers. **Paused for user sign-off before starting.**
