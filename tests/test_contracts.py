@@ -28,7 +28,7 @@ def test_default_config_grid():
     cfg = build_matcher_config()
     assert (cfg.cols, cfg.rows) == (COLS, ROWS)
     assert isinstance(cfg.segmentation, SegmentationConfig)
-    assert cfg.segmentation.mode == "threshold"
+    assert cfg.segmentation.mode == "bg_distance"
 
 
 def test_config_top_override():

@@ -27,7 +27,7 @@ def _disk_image(size: int = 200, radius: int = 60, bg: int = 255, fg: int = 20):
 
 
 def test_classical_segmenter_disk_area_and_polarity():
-    cfg = build_matcher_config({"seg_mode": "threshold"})
+    cfg = build_matcher_config({"seg_mode": "bg_distance"})
     mask = ClassicalSegmenter().mask(_disk_image(), cfg)
     assert mask.dtype == np.uint8
     assert set(np.unique(mask)) <= {0, 1}
@@ -40,7 +40,7 @@ def test_classical_segmenter_disk_area_and_polarity():
 def test_segmenter_keeps_largest_component():
     img = _disk_image()
     cv2.circle(img, (15, 15), 5, (20, 20, 20), -1)  # tiny speck in the corner
-    cfg = build_matcher_config({"seg_mode": "threshold"})
+    cfg = build_matcher_config({"seg_mode": "bg_distance"})
     mask = ClassicalSegmenter().mask(img, cfg)
     assert mask[15, 15] == 0  # speck dropped
     assert mask[100, 100] == 1  # main disk retained
@@ -105,7 +105,7 @@ def test_hsv_mode_without_ranges_raises():
 
 def test_get_segmenter_selection():
     assert isinstance(
-        get_segmenter(build_matcher_config({"seg_mode": "threshold"})),
+        get_segmenter(build_matcher_config({"seg_mode": "bg_distance"})),
         ClassicalSegmenter,
     )
     assert isinstance(

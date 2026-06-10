@@ -131,15 +131,17 @@ def _wrap_smooth(x: np.ndarray, sigma: float) -> np.ndarray:
 
 
 def _order_quad(corners: np.ndarray) -> np.ndarray:
-    """Order 4 points as TL, TR, BR, BL (clockwise from top-left)."""
-    c = corners[np.argsort(np.arctan2(*(corners - corners.mean(0)).T[::-1]))]
-    # rotate so the first point is the top-left-most (min x+y)
-    start = int(np.argmin(c[:, 0] + c[:, 1]))
-    c = np.roll(c, -start, axis=0)
-    # ensure clockwise (TL, TR, BR, BL): TR should be to the right of TL
-    if c[1, 0] < c[-1, 0]:
-        c = c[[0, 3, 2, 1]]
-    return c
+    """Order 4 points as TL, TR, BR, BL (clockwise from top-left).
+
+    Sorting by angle about the centroid is clockwise in image coords (+y down).
+    TL is the corner whose direction from the centroid is closest to up-left
+    (-135°) — unambiguous for any tilt below 45°, unlike the previous
+    ``min(x + y)`` start which flipped labels near 45°."""
+    rel = corners - corners.mean(0)
+    ang = np.arctan2(rel[:, 1], rel[:, 0])
+    order = np.argsort(ang)
+    to_up_left = np.abs(((ang[order] + 3 * np.pi / 4) + np.pi) % (2 * np.pi) - np.pi)
+    return corners[np.roll(order, -int(np.argmin(to_up_left)))]
 
 
 def _polygon_area(pts: np.ndarray) -> float:
@@ -249,10 +251,37 @@ def _assemble_norm(contour: np.ndarray, corners: np.ndarray) -> PieceNorm:
 # --------------------------------------------------------------------------- #
 # Method Z — turning-angle signature (adapted idea from Zolver, MIT)
 # --------------------------------------------------------------------------- #
+# Quad selection over curvature-peak candidates. Greedy top-4 NMS (the Wave-1
+# version) failed on real pieces: pointy tab tips out-peak rounded-off core
+# corners, and on an all-tab piece the 4 tips even form a perfect 45° "diamond"
+# square. The candidates therefore go through a combinatorial selection with a
+# *zero-net-turn side filter*: between two adjacent TRUE corners the contour's
+# net heading change is ~0° (a straight side; tab/hole loops cancel out), while
+# any "side" that spans a real corner picks up its ±90°.
+_CORNER_CANDIDATES = 16  # curvature peaks fed to quad selection: an all-hole
+# piece carries 8 sharp hole-rim peaks, and its 4 true (rounded) corners must
+# still make the list for the selection to see them.
+_MIN_SIDE_FRAC = 1 / 8  # adjacent corners ≥ this fraction of perimeter apart
+_MAX_SIDE_FRAC = 1 / 2  # ... and at most this fraction
+_MAX_SIDE_NET_TURN_DEG = 45.0  # hard cap on |net heading change| along one side
+# Chord-hug penalty: a true core side *lies on* the contour for most of its
+# length (the flat stretches dominate; a tab/hole bump covers a minority of the
+# arc), so a low quantile of the |perpendicular deviation| from the chord is
+# ~zero. Any side that cuts across the piece (tab-tip "diamond" / hybrid quads
+# mixing tips with corners) deviates along its whole length and scores a large
+# quantile. This is the dominant discriminator; net turn stays only as a hard
+# cap (its magnitude is too noisy on real contours to rank by — a tab abutting
+# a corner leaves ~30° uncancelled inside the measurement margins).
+_HUG_QUANTILE = 0.3  # quantile of |deviation|: below the flat share of a side
+_HUG_PENALTY_FRAC = 0.08  # scale (fraction of mean side) for the exp penalty
+
+
 def _turning_corners(contour: np.ndarray) -> np.ndarray:
-    """Locate 4 sharp convex corners as the dominant, well-separated peaks of the
-    turning-angle signature. Smooth tabs/holes spread their curvature and lose to
-    the concentrated 90° core corners."""
+    """Locate the 4 core corners from the turning-angle signature: collect
+    well-separated convex curvature peaks, then pick the 4-combination that
+    passes the zero-net-turn side filter and maximises
+    area × rectangularness × side-uniformity (the core of a piece is the
+    dominant near-square on the contour)."""
     poly = _resample_closed(contour, _RESAMPLE_N)
     n = len(poly)
     step = max(1, n // 60)  # heading over a small window to suppress pixel noise
@@ -263,22 +292,79 @@ def _turning_corners(contour: np.ndarray) -> np.ndarray:
     turn = np.diff(
         heading, append=heading[:1] + 2 * np.pi * np.sign(heading[-1] - heading[0])
     )
-    turn = _wrap_smooth(turn, sigma=max(2.0, n / 120.0))
+    sigma = max(2.0, n / 120.0)
+    turn = _wrap_smooth(turn, sigma=sigma)
     if turn.sum() < 0:  # make convex corners positive regardless of winding
         turn = -turn
 
-    min_sep = n // 8
-    picked: list[int] = []
+    # Candidate peaks: NMS at a separation small enough to keep a rounded true
+    # corner that sits next to a sharp hole/tab rim (~ one feature width),
+    # large enough to merge one feature's duplicate samples.
+    min_sep = n // 32
+    peaks: list[int] = []
     for idx in np.argsort(turn)[::-1]:
-        if turn[idx] <= 0:
+        if turn[idx] <= 0 or len(peaks) == _CORNER_CANDIDATES:
             break
-        if all(min(abs(idx - j), n - abs(idx - j)) >= min_sep for j in picked):
-            picked.append(int(idx))
-        if len(picked) == 4:
-            break
-    if len(picked) < 4:
-        raise ValueError("Method Z: could not locate 4 corners")
-    return poly[sorted(picked)]
+        if all(min(abs(idx - j), n - abs(idx - j)) >= min_sep for j in peaks):
+            peaks.append(int(idx))
+    if len(peaks) < 4:
+        raise ValueError("Method Z: found fewer than 4 convex corner candidates")
+
+    # cum[k] = net (signed) turn over turn[0:k]; margin keeps each side's
+    # net-turn measurement clear of the corner peaks' own smoothed spread.
+    cum = np.concatenate([[0.0], np.cumsum(turn)])
+    margin = max(step, int(3 * sigma))
+    max_net = np.radians(_MAX_SIDE_NET_TURN_DEG)
+
+    def _net_side_turn(i: int, j: int) -> float:
+        a, b = (i + margin) % n, (j - margin) % n
+        return cum[b] - cum[a] if a <= b else (cum[n] - cum[a]) + cum[b]
+
+    # The turn at index i straddles poly[i] .. poly[i + step], so the corner
+    # point itself sits roughly half a heading window further along.
+    offset = (step + 1) // 2
+    best_quad: np.ndarray | None = None
+    best_score = -np.inf
+
+    def _hug_frac(i: int, j: int) -> float:
+        """Low-quantile |perpendicular deviation| of the arc i->j from its
+        chord, as a fraction of the chord length."""
+        arc = poly[np.arange(i, i + ((j - i) % n) + 1) % n]
+        a, b = arc[0], arc[-1]
+        chord = b - a
+        length = float(np.linalg.norm(chord))
+        if length < 1e-9:
+            return 1.0
+        u = chord / length
+        rel = arc - a
+        dev = np.abs(u[0] * rel[:, 1] - u[1] * rel[:, 0])  # 2-D cross product
+        return float(np.quantile(dev, _HUG_QUANTILE)) / length
+
+    for combo in itertools.combinations(sorted(peaks), 4):
+        gaps = [(combo[(i + 1) % 4] - combo[i]) % n for i in range(4)]
+        if min(gaps) < n * _MIN_SIDE_FRAC or max(gaps) > n * _MAX_SIDE_FRAC:
+            continue
+        nets = [abs(_net_side_turn(combo[i], combo[(i + 1) % 4])) for i in range(4)]
+        if max(nets) > max_net:
+            continue
+        corner_idx = [(c + offset) % n for c in combo]
+        quad = _order_quad(poly[corner_idx])
+        sides = np.array(
+            [np.linalg.norm(quad[(i + 1) % 4] - quad[i]) for i in range(4)]
+        )
+        uniformity = float(sides.min() / (sides.max() + 1e-9))
+        hug = sum(_hug_frac(corner_idx[i], corner_idx[(i + 1) % 4]) for i in range(4))
+        score = (
+            _polygon_area(quad)
+            * _rectangularness(quad)
+            * uniformity
+            * float(np.exp(-hug / _HUG_PENALTY_FRAC))
+        )
+        if score > best_score:
+            best_score, best_quad = score, quad
+    if best_quad is None:
+        raise ValueError("Method Z: no corner combination forms a valid core quad")
+    return best_quad
 
 
 class TurningAngleNormalizer:

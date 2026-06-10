@@ -35,7 +35,11 @@ ROWS = 28
 # NOTE: there is deliberately no "auto" seg mode — it would imply an intrinsic
 # mode selector that does not exist (and a real one would have to clear the
 # validated-selector bar of the no-fallbacks directive).
-SegMode = Literal["threshold", "hsv", "rembg"]
+# "bg_distance" replaced the Wave-1 Otsu-on-gray "threshold" mode: real piece
+# photos (blue piece on beige table) are colour-separable but not
+# luminance-separable, so the committed classical method thresholds the
+# distance-to-border-background-colour map instead (Wave-2 front-end fix).
+SegMode = Literal["bg_distance", "hsv", "rembg"]
 EngineName = Literal["classical", "ai"]  # "ai" is the future feature-match engine
 NormalizerName = Literal["turning_angle", "harris_rect"]  # bake-off axis (Z vs R)
 RepresentationName = Literal["binary", "gray_ccoeff", "edge"]
@@ -51,7 +55,7 @@ HsvRange = tuple[HsvBound, HsvBound]
 class SegmentationConfig:
     """Inputs to the segmenter (``segmentation.py``)."""
 
-    mode: SegMode = "threshold"
+    mode: SegMode = "bg_distance"
     hsv_ranges: tuple[HsvRange, ...] | None = None
     # Morphology defaults — legacy starting references (7 / 2 / 2); the Wave-2
     # harness re-derives them. Nothing grandfathered.

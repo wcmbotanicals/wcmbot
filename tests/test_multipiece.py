@@ -17,7 +17,7 @@ from wcmbot.multipiece import (
     find_multipiece_regions,
 )
 
-CFG = build_matcher_config({"seg_mode": "threshold"})
+CFG = build_matcher_config({"seg_mode": "bg_distance"})
 
 
 def _three_blobs(size: int = 400):

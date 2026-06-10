@@ -7,14 +7,14 @@ helps* (and must degrade gracefully when ``rembg`` is absent — HF CPU import
 safety).
 
 Root-cause insight driving this module: the boundary geometry that feeds
-``normalize.py`` must come from a **clean mask** (threshold/HSV -> medianBlur ->
+``normalize.py`` must come from a **clean mask** (bg-distance/HSV -> medianBlur ->
 close-to-link-broken-edges -> largest-connected-component -> contour smoothing),
 never from Canny on the raw photo (which fires on the printed picture content).
 The ``mask_boundary`` helper turns that clean mask into a closed boundary via a
 morphological gradient / erosion-difference — the foundation for reliable corner
 and tab/hole detection.
 
-Ownership boundary: foreground *detection* (the threshold/HSV + clean-up that is
+Ownership boundary: foreground *detection* (the bg-distance/HSV + clean-up that is
 common to single-piece and multipiece segmentation) lives once in
 :func:`foreground_mask`. ``ClassicalSegmenter.mask`` adds single-piece component
 selection on top; ``multipiece.find_multipiece_regions`` reuses
@@ -50,22 +50,88 @@ def _odd(n: int) -> int:
 def border_foreground_fraction(mask01: np.ndarray) -> float:
     """Fraction of the 1px image border that is foreground. A clean piece/grid
     photo has a background border (the table), so a high value means the polarity
-    was inverted (we selected the background). Shared by the single-piece
-    threshold polarity fix and multipiece's polarity guard — a frame-area test
-    (e.g. ``mask.mean() > 0.5``) wrongly inverts a *densely* packed but correct
-    mask, whereas the border stays background even when pieces fill the centre."""
+    was inverted (we selected the background). Used by multipiece's polarity
+    guard (HSV ranges can select the wrong side) — a frame-area test (e.g.
+    ``mask.mean() > 0.5``) wrongly inverts a *densely* packed but correct mask,
+    whereas the border stays background even when pieces fill the centre. The
+    bg-distance mode needs no guard: foreground is far-from-background by
+    construction."""
     border = np.concatenate([mask01[0, :], mask01[-1, :], mask01[:, 0], mask01[:, -1]])
     return float(border.mean()) if border.size else 0.0
 
 
-def _threshold_raw(image_bgr: np.ndarray) -> np.ndarray:
-    """Otsu threshold on grayscale, polarity fixed so the *border* is background.
+# Border band used to sample the background colour, as a fraction of the short
+# image side (with an absolute floor). The piece sits in the frame interior, so
+# the border band is background by construction.
+_BG_BORDER_FRAC = 0.02
+_BG_BORDER_MIN_PX = 8
+# Covariance regularization floor (Lab units², ~sensor/JPEG noise) so a
+# perfectly uniform background cannot produce a singular covariance.
+_BG_COV_EPS = 1.0
 
-    Returns a 0/255 uint8 image (pre-cleanup)."""
-    gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
-    _, th = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    if border_foreground_fraction((th > 0).astype(np.uint8)) > 0.5:
-        th = cv2.bitwise_not(th)
+
+def _border_band_mask(shape: tuple[int, int], band: int) -> np.ndarray:
+    """Boolean mask selecting all pixels within ``band`` px of the border."""
+    m = np.zeros(shape, dtype=bool)
+    m[:band], m[-band:], m[:, :band], m[:, -band:] = True, True, True, True
+    return m
+
+
+def _quad_design(xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
+    """Quadratic trend-surface design matrix [1, x, y, x², xy, y²] for
+    normalized coordinates (stacked on the last axis)."""
+    one = np.ones_like(xs)
+    return np.stack([one, xs, ys, xs * xs, xs * ys, ys * ys], axis=-1)
+
+
+def _bg_distance_raw(image_bgr: np.ndarray) -> np.ndarray:
+    """Threshold on the distance to the border background colour.
+
+    The Wave-1 Otsu-on-gray threshold failed on real photos (a blue piece on a
+    beige table is colour-separable but not luminance-separable: Otsu latched
+    onto the dark printed stripes). Instead the background is modelled from the
+    border band — which is background by construction — in two parts:
+
+      1. a **quadratic trend surface** per Lab channel (least-squares fit over
+         the band, evaluated over the whole frame) absorbs lighting gradients
+         and vignetting *spatially*, instead of letting them inflate the
+         colour statistics (a global Gaussian whitens away any piece colour
+         that resembles *any* border brightness);
+      2. a **Mahalanobis distance** on the residual, whitened by the band's
+         residual covariance, supplies the channel weighting from measurement
+         (wood-grain texture counts less along its own axes) — no hand-picked
+         channel weights to grandfather.
+
+    Foreground = far-from-background by construction, so no polarity guard is
+    needed. Returns 0/255 uint8 (pre-cleanup)."""
+    lab = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    h, w = lab.shape[:2]
+    band = max(_BG_BORDER_MIN_PX, int(round(_BG_BORDER_FRAC * min(h, w))))
+    in_band = _border_band_mask((h, w), band)
+    bys, bxs = np.nonzero(in_band)
+    # normalized coords keep the design matrix well-conditioned
+    design = _quad_design(bxs / w, bys / h).astype(np.float32)
+    band_px = lab[in_band]
+    coef, *_ = np.linalg.lstsq(design, band_px, rcond=None)
+    resid_band = band_px - design @ coef
+    cov = np.cov(resid_band.T) + _BG_COV_EPS * np.eye(3)
+    inv = np.linalg.inv(cov).astype(np.float32)
+
+    gy, gx = np.meshgrid(
+        np.arange(h, dtype=np.float32) / h,
+        np.arange(w, dtype=np.float32) / w,
+        indexing="ij",
+    )
+    trend = _quad_design(gx, gy) @ coef.astype(np.float32)  # (H, W, 3)
+    d = [ch - trend[:, :, i] for i, ch in enumerate(cv2.split(lab))]
+    dist_sq = sum(
+        (inv[i, i] * d[i] * d[i] if i == j else 2.0 * inv[i, j] * d[i] * d[j])
+        for i in range(3)
+        for j in range(i, 3)
+    )
+    dist = np.sqrt(np.maximum(dist_sq, 0.0, out=dist_sq), out=dist_sq)
+    dist_u8 = np.clip(dist, 0, 255).astype(np.uint8)
+    _, th = cv2.threshold(dist_u8, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     return th
 
 
@@ -86,7 +152,7 @@ def _hsv_raw(
 def foreground_mask(image_bgr: np.ndarray, cfg: MatcherConfig) -> np.ndarray:
     """Detect foreground and clean it (no component selection).
 
-    threshold/HSV (per ``cfg.segmentation.mode``) -> medianBlur (despeckle) ->
+    bg-distance/HSV (per ``cfg.segmentation.mode``) -> medianBlur (despeckle) ->
     morphological close (link broken edges) -> open (shave specks). Returns a
     {0,1} uint8 mask. This is the shared front step for both the single-piece
     segmenter and multipiece separation; ``rembg`` mode is handled by its own
@@ -99,8 +165,8 @@ def foreground_mask(image_bgr: np.ndarray, cfg: MatcherConfig) -> np.ndarray:
             # method would be a hidden fallback (no-fallbacks directive).
             raise ValueError("seg_mode='hsv' requires non-empty seg_hsv_ranges")
         raw = _hsv_raw(image_bgr, seg.hsv_ranges)
-    else:  # "threshold"
-        raw = _threshold_raw(image_bgr)
+    else:  # "bg_distance"
+        raw = _bg_distance_raw(image_bgr)
 
     raw = cv2.medianBlur(raw, _odd(seg.kernel_size))
     kernel = cv2.getStructuringElement(
@@ -143,7 +209,7 @@ def fill_holes(mask01: np.ndarray) -> np.ndarray:
 # segmenters
 # --------------------------------------------------------------------------- #
 class ClassicalSegmenter:
-    """HSV / threshold segmentation producing a clean single-piece mask:
+    """Bg-distance / HSV segmentation producing a clean single-piece mask:
     :func:`foreground_mask` -> keep-largest-component -> fill holes -> light
     contour smoothing. Kernel sizes/iters come from ``cfg.segmentation`` and are
     Wave-1 starting references (harness re-derives in Wave 2)."""
@@ -173,7 +239,7 @@ class RembgSegmenter:
         except ImportError as exc:  # pragma: no cover - exercised only without rembg
             raise RuntimeError(
                 "rembg is not installed; install the optional 'rembg' extra or "
-                "select a classical segmentation mode (threshold/hsv)."
+                "select a classical segmentation mode (bg_distance/hsv)."
             ) from exc
         rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
         cut = remove(rgb)
