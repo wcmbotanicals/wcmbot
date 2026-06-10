@@ -42,13 +42,16 @@ def rgb_to_bgr(img: np.ndarray) -> np.ndarray:
 
 
 def rotate_quadrant(img: np.ndarray, rotation: int) -> np.ndarray:
-    """Rotate by a multiple of 90° (0/90/180/270) with no interpolation loss."""
+    """Rotate by a multiple of 90° (0/90/180/270) with no interpolation loss.
+
+    Positive rotation is **clockwise**, matching :func:`rotate_expand` — one sign
+    convention across the imaging helpers."""
     rotation = int(rotation) % 360
     if rotation == 0:
         return img
     if rotation not in (90, 180, 270):
         raise ValueError(f"rotation must be a multiple of 90, got {rotation}")
-    k = rotation // 90  # counter-clockwise turns for np.rot90
+    k = -(rotation // 90)  # np.rot90 turns CCW, so negate for clockwise
     return np.ascontiguousarray(np.rot90(img, k=k))
 
 

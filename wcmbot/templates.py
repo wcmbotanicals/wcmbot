@@ -27,10 +27,6 @@ class TemplateSpec:
     crop_x: int = 0
     crop_y: int = 0
     default_rotation: int = 0
-    # Wave-3 app UI default only. The pipeline/harness no longer take an
-    # ``auto_align`` param (deskew is intrinsic to ``normalize``), so this is a
-    # UI-state vestige pending the Wave-3 deskew-control redesign.
-    auto_align_default: bool = True
     export_width_cm: float = 66.0
     piece_dirs: tuple[Path, ...] = field(default_factory=tuple)
     matcher_overrides: dict[str, object] = field(default_factory=dict)
@@ -45,7 +41,15 @@ class TemplateRegistry:
         return [(spec.label, spec.template_id) for spec in self.templates.values()]
 
     def get(self, template_id: str) -> TemplateSpec:
-        return self.templates.get(template_id, self.templates[self.default_template_id])
+        """Look up a template by id. Unknown ids raise — silently substituting
+        the default template would be a hidden fallback (no-fallbacks directive)."""
+        try:
+            return self.templates[template_id]
+        except KeyError:
+            raise KeyError(
+                f"Unknown template id: {template_id!r} "
+                f"(registered: {sorted(self.templates)})"
+            ) from None
 
 
 def _resolve_path(path_value: str | Path) -> Path:
@@ -81,23 +85,30 @@ def load_template_registry(
             crop_x=int(entry.get("crop_x", 0)),
             crop_y=int(entry.get("crop_y", 0)),
             default_rotation=int(entry.get("default_rotation", 0)),
-            auto_align_default=bool(entry.get("auto_align_default", True)),
             export_width_cm=float(entry.get("export_width_cm", 66.0)),
             piece_dirs=tuple(_resolve_path(p) for p in entry.get("piece_dirs", [])),
             matcher_overrides=entry.get("matcher_overrides", {}) or {},
         )
 
     if default_id is None or default_id not in templates:
-        default_id = templates_data[0]["id"]
+        raise ValueError(
+            f"Template config default_template={default_id!r} is missing or not a "
+            f"registered template id (registered: {sorted(templates)}) — fix the "
+            "config; the registry does not silently substitute another template."
+        )
 
     return TemplateRegistry(templates=templates, default_template_id=default_id)
 
 
-def config_for_spec(spec: TemplateSpec) -> MatcherConfig:
+def config_for_spec(
+    spec: TemplateSpec, extra_overrides: dict[str, object] | None = None
+) -> MatcherConfig:
     """Build the ``MatcherConfig`` for a template spec (grid + border crop +
     per-template overrides). The single registry->config builder — the app, the
     eval harness, and the gate tests all call this instead of re-spelling the
-    ``{rows, cols, crop_x, crop_y, **overrides}`` merge.
+    ``{rows, cols, crop_x, crop_y, **overrides}`` merge. ``extra_overrides``
+    layer on top of the spec's (the harness's bake-off sweep channel); unknown
+    keys raise as usual.
     """
     return build_matcher_config(
         {
@@ -106,5 +117,6 @@ def config_for_spec(spec: TemplateSpec) -> MatcherConfig:
             "crop_x": spec.crop_x,
             "crop_y": spec.crop_y,
             **spec.matcher_overrides,
+            **(extra_overrides or {}),
         }
     )

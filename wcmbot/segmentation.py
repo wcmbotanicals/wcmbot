@@ -71,7 +71,7 @@ def _threshold_raw(image_bgr: np.ndarray) -> np.ndarray:
 
 def _hsv_raw(
     image_bgr: np.ndarray,
-    ranges: list[tuple[list[int], list[int]]],
+    ranges: tuple[tuple[tuple[int, int, int], tuple[int, int, int]], ...],
 ) -> np.ndarray:
     """Union of HSV inRange selections (0/255 uint8, pre-cleanup)."""
     hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
@@ -93,9 +93,13 @@ def foreground_mask(image_bgr: np.ndarray, cfg: MatcherConfig) -> np.ndarray:
     segmenter, not here.
     """
     seg = cfg.segmentation
-    if seg.mode == "hsv" and seg.hsv_ranges:
+    if seg.mode == "hsv":
+        if not seg.hsv_ranges:
+            # A config error, not a cue to degrade to Otsu — silently switching
+            # method would be a hidden fallback (no-fallbacks directive).
+            raise ValueError("seg_mode='hsv' requires non-empty seg_hsv_ranges")
         raw = _hsv_raw(image_bgr, seg.hsv_ranges)
-    else:  # "auto"/"threshold" both resolve to the Otsu front end for now
+    else:  # "threshold"
         raw = _threshold_raw(image_bgr)
 
     raw = cv2.medianBlur(raw, _odd(seg.kernel_size))
@@ -139,7 +143,7 @@ def fill_holes(mask01: np.ndarray) -> np.ndarray:
 # segmenters
 # --------------------------------------------------------------------------- #
 class ClassicalSegmenter:
-    """HSV / threshold / auto segmentation producing a clean single-piece mask:
+    """HSV / threshold segmentation producing a clean single-piece mask:
     :func:`foreground_mask` -> keep-largest-component -> fill holes -> light
     contour smoothing. Kernel sizes/iters come from ``cfg.segmentation`` and are
     Wave-1 starting references (harness re-derives in Wave 2)."""
@@ -169,7 +173,7 @@ class RembgSegmenter:
         except ImportError as exc:  # pragma: no cover - exercised only without rembg
             raise RuntimeError(
                 "rembg is not installed; install the optional 'rembg' extra or "
-                "select a classical segmentation mode (auto/threshold/hsv)."
+                "select a classical segmentation mode (threshold/hsv)."
             ) from exc
         rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
         cut = remove(rgb)

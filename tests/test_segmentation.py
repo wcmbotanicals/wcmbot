@@ -96,9 +96,17 @@ def test_hsv_mode_selects_green_blob():
     assert mask[5, 5] == 0
 
 
+def test_hsv_mode_without_ranges_raises():
+    # A config error, never a silent degrade to Otsu (no-fallbacks directive).
+    cfg = build_matcher_config({"seg_mode": "hsv"})
+    with pytest.raises(ValueError, match="hsv_ranges"):
+        foreground_mask(np.zeros((10, 10, 3), np.uint8), cfg)
+
+
 def test_get_segmenter_selection():
     assert isinstance(
-        get_segmenter(build_matcher_config({"seg_mode": "auto"})), ClassicalSegmenter
+        get_segmenter(build_matcher_config({"seg_mode": "threshold"})),
+        ClassicalSegmenter,
     )
     assert isinstance(
         get_segmenter(build_matcher_config({"seg_mode": "hsv"})), ClassicalSegmenter

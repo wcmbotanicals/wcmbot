@@ -7,7 +7,6 @@ tab estimation. From a *clean mask-derived boundary* (see
 flat/tab/hole types, which deterministically yield:
   - ``deskew_deg``   (replaces Hough auto-align) — the small in-plane tilt
   - ``core_side_px`` (registration-free core side; -> scale via geometry)
-  - cardinal orientation hint
   - ``tabs_x``/``tabs_y``
 
 **Tab counting (operative definition, from the frozen ground truth + legacy scale
@@ -71,24 +70,20 @@ class PieceNorm:
     registration-free quantity the normalizer can actually produce. The absolute
     piece→template scale is **not** computable here (it needs the template cell
     size), so Wave-2 search converts ``core_side_px`` via
-    :func:`geometry.core_side_to_scale`; ``scale`` is only a relative placeholder.
-    ``side_profiles`` is ordered ``[top, right, bottom, left]``.
+    :func:`geometry.core_side_to_scale`. The cardinal orientation is likewise
+    not estimated (a square core is cardinally ambiguous) — search enumerates
+    ``cfg.rotations``. ``side_profiles`` is ordered ``[top, right, bottom, left]``.
     """
 
     # signed in-plane tilt (deg). Convention: level the piece with
     # imaging.rotate_expand(piece, -deskew_deg) — verified to bring residual to 0.
     deskew_deg: float
     core_side_px: float  # measured core side length (px); registration-free
-    tabs_x: int | None
-    tabs_y: int | None
+    tabs_x: int
+    tabs_y: int
     core_corners: np.ndarray  # (4, 2) float, ordered TL, TR, BR, BL
     side_profiles: list[SideType]  # [top, right, bottom, left]
-    scale: float = 1.0  # relative placeholder; absolute via core_side_to_scale
     confidence: float = 0.0  # diagnostics only — NOT a fallback switch
-    # PLACEHOLDER: currently always 0 (a square core is cardinally ambiguous).
-    # Wave-2 search enumerates all four cardinals (cfg.rotations), so this carries
-    # no information yet — do NOT use it as a rotation prior until it's estimated.
-    orientation_deg: int = 0
 
 
 @runtime_checkable
@@ -247,9 +242,7 @@ def _assemble_norm(contour: np.ndarray, corners: np.ndarray) -> PieceNorm:
         tabs_y=tabs_y,
         core_corners=quad,
         side_profiles=side_profiles,
-        scale=1.0,
         confidence=confidence,
-        orientation_deg=0,
     )
 
 
@@ -343,3 +336,13 @@ class HarrisRectNormalizer:
         contour = _largest_contour(mask)
         corners = _best_rect(_harris_candidates(mask))
         return _assemble_norm(contour, corners)
+
+
+def get_normalizer(cfg: MatcherConfig) -> PieceNormalizer:
+    """Resolve the normalizer for ``cfg.normalizer`` (bake-off axis A — dev-time
+    selection, not a runtime fallback; the Wave-2 winner ships alone)."""
+    if cfg.normalizer == "turning_angle":
+        return TurningAngleNormalizer()
+    if cfg.normalizer == "harris_rect":
+        return HarrisRectNormalizer()
+    raise ValueError(f"Unknown normalizer: {cfg.normalizer!r}")

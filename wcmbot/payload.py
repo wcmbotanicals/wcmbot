@@ -24,14 +24,16 @@ class Match:
     template. ``tl``/``br`` are the piece bounding box in template pixel coords;
     ``center`` is its centroid.
 
+    ``score`` is the single ranking value. Whether it decomposes further (e.g. a
+    raw-correlation + grid-prior split) is decided by the Wave-2 D-axis bake-off
+    winner, which adds the fields it actually has — nothing is pre-shaped here.
+
     Note: tab counts are a per-*piece* property, not per-placement, so they live
     on :class:`MatchPayload` (``tabs_x``/``tabs_y``), not here — every
     candidate for a given piece shares the same tabs.
     """
 
     score: float
-    score_raw: float
-    grid_score: float
     rot: int
     scale: float
     tl: tuple[int, int]
@@ -49,6 +51,10 @@ class MatchPayload:
     ``*_field`` are the generic correlation representations chosen by the active
     engine (binary / grayscale-CCOEFF / edges), replacing the legacy
     ``template_bin``/``piece_bin``. ``matches`` is ranked best-first.
+
+    ``tabs_x``/``tabs_y`` are always present: the deterministic ``normalize``
+    front-end runs for every piece (search needs its deskew + ``core_side_px``
+    regardless), so tabs come for free — there is no "inference off" state.
     """
 
     template_rgb: np.ndarray
@@ -57,11 +63,9 @@ class MatchPayload:
     piece_mask: np.ndarray
     piece_field: np.ndarray
     matches: list[Match]
-    template_shape: tuple[int, int]
+    tabs_x: int
+    tabs_y: int
     deskew_deg: float = 0.0
-    tabs_x: int | None = None
-    tabs_y: int | None = None
-    tabs_inferred: bool = False
 
 
 @dataclass(slots=True)
@@ -90,7 +94,12 @@ class PreparedTemplate:
 
     rgb: np.ndarray  # cropped + rotated template, RGB
     grid: GridRegistration
-    shape: tuple[int, int]  # (H, W) of rgb
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        """(H, W) of ``rgb`` — derived, not stored (single source of truth)."""
+        h, w = self.rgb.shape[:2]
+        return (h, w)
 
 
 def format_match_summary(payload: MatchPayload, match_index: int) -> str:
@@ -103,13 +112,8 @@ def format_match_summary(payload: MatchPayload, match_index: int) -> str:
         f"Match #{idx + 1} / {len(payload.matches)}",
         f"Score: {match.score:.3f} | Rotation: {match.rot}° | Scale: {match.scale:.4f}",
         f"Grid position: row {match.row}, col {match.col}",
+        f"Tabs: {payload.tabs_x} x {payload.tabs_y}",
     ]
-    if (
-        payload.tabs_inferred
-        and payload.tabs_x is not None
-        and payload.tabs_y is not None
-    ):
-        lines.append(f"Tabs inferred: {payload.tabs_x} x {payload.tabs_y}")
     if abs(payload.deskew_deg) >= 0.1:
         lines.append(f"Deskew: {payload.deskew_deg:+.1f}°")
     return "  \n".join(lines)

@@ -28,7 +28,7 @@ def test_default_config_grid():
     cfg = build_matcher_config()
     assert (cfg.cols, cfg.rows) == (COLS, ROWS)
     assert isinstance(cfg.segmentation, SegmentationConfig)
-    assert cfg.segmentation.mode == "auto"
+    assert cfg.segmentation.mode == "threshold"
 
 
 def test_config_top_override():
@@ -41,7 +41,8 @@ def test_config_seg_flat_routing():
         {"seg_mode": "hsv", "seg_hsv_ranges": [[[35, 30, 30], [90, 255, 255]]]}
     )
     assert cfg.segmentation.mode == "hsv"
-    assert cfg.segmentation.hsv_ranges == [[[35, 30, 30], [90, 255, 255]]]
+    # JSON-shaped nested lists are frozen into immutable tuples on the way in.
+    assert cfg.segmentation.hsv_ranges == (((35, 30, 30), (90, 255, 255)),)
 
 
 def test_config_unknown_key_raises():
@@ -62,6 +63,22 @@ def test_config_is_frozen():
 
 
 # --- templates ------------------------------------------------------------- #
+def test_registry_unknown_id_raises():
+    # No silent default-template substitution (no-fallbacks directive).
+    with pytest.raises(KeyError, match="Unknown template id"):
+        load_template_registry().get("nope")
+
+
+def test_registry_bad_default_raises(tmp_path):
+    bad = tmp_path / "templates.json"
+    bad.write_text(
+        '{"default_template": "missing", "templates": [{"id": "a", '
+        '"template_path": "x.png", "rows": 1, "cols": 1}]}'
+    )
+    with pytest.raises(ValueError, match="default_template"):
+        load_template_registry(bad)
+
+
 def test_registry_loads_both_templates():
     reg = load_template_registry()
     assert {"sample_puzzle", "grass_puzzle"} <= set(reg.templates)
@@ -92,6 +109,16 @@ def test_rotate_quadrant_dims():
 def test_rotate_quadrant_rejects_non_quadrant():
     with pytest.raises(ValueError):
         rotate_quadrant(np.zeros((4, 4, 3), np.uint8), 45)
+
+
+def test_rotate_quadrant_is_clockwise():
+    # One sign convention across imaging: positive = clockwise (like
+    # rotate_expand). 90° CW sends (y, x) -> (x, H-1-y): top-left -> top-right.
+    img = np.zeros((2, 3), np.uint8)
+    img[0, 0] = 1
+    out = rotate_quadrant(img, 90)
+    assert out.shape == (3, 2)
+    assert out[0, 1] == 1
 
 
 def test_rotate_expand_grows_canvas():
@@ -135,8 +162,6 @@ def test_prepare_template_crops_rotates_registers():
 def _match(**kw) -> Match:
     base = dict(
         score=0.8,
-        score_raw=0.82,
-        grid_score=0.7,
         rot=90,
         scale=1.0,
         tl=(0, 0),
@@ -157,15 +182,13 @@ def test_format_match_summary():
         piece_mask=np.zeros((4, 4), np.uint8),
         piece_field=np.zeros((4, 4), np.uint8),
         matches=[_match()],
-        template_shape=(4, 4),
         tabs_x=1,
         tabs_y=1,
-        tabs_inferred=True,
         deskew_deg=2.5,
     )
     summary = format_match_summary(payload, 0)
     assert "row 7, col 25" in summary
-    assert "Tabs inferred: 1 x 1" in summary
+    assert "Tabs: 1 x 1" in summary
     assert "Deskew" in summary
 
 
@@ -177,6 +200,7 @@ def test_format_match_summary_no_matches():
         piece_mask=np.zeros((1, 1), np.uint8),
         piece_field=np.zeros((1, 1), np.uint8),
         matches=[],
-        template_shape=(1, 1),
+        tabs_x=0,
+        tabs_y=0,
     )
     assert format_match_summary(payload, 0) == "No matches available."

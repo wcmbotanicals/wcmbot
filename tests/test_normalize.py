@@ -17,6 +17,7 @@ from wcmbot.normalize import (
     TAB,
     HarrisRectNormalizer,
     TurningAngleNormalizer,
+    get_normalizer,
 )
 
 CFG = build_matcher_config()
@@ -131,8 +132,12 @@ def test_empty_mask_raises(norm):
         norm.normalize(np.zeros((60, 60, 3), np.uint8), empty, CFG)
 
 
-@pytest.mark.parametrize("norm", NORMALIZERS, ids=NORM_IDS)
-def test_scale_is_relative_placeholder(norm):
-    mask = _make_piece({s: "flat" for s in SIDES})
-    out = norm.normalize(np.zeros((*mask.shape, 3), np.uint8), mask, CFG)
-    assert out.scale == 1.0  # absolute scale comes from geometry.core_side_to_scale
+def test_get_normalizer_resolves_bakeoff_axis():
+    assert isinstance(
+        get_normalizer(build_matcher_config({"normalizer": "turning_angle"})),
+        TurningAngleNormalizer,
+    )
+    assert isinstance(
+        get_normalizer(build_matcher_config({"normalizer": "harris_rect"})),
+        HarrisRectNormalizer,
+    )

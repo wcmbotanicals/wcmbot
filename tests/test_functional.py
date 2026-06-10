@@ -54,7 +54,6 @@ def test_single_piece_exact(case: SingleCase):
 
     assert payload.matches, f"no matches for {case.piece}"
     top = payload.matches[0]
-    assert payload.tabs_inferred, f"tab inference off for {case.piece}"
     assert payload.tabs_x == case.tabs_x, f"tabs_x mismatch for {case.piece}"
     assert payload.tabs_y == case.tabs_y, f"tabs_y mismatch for {case.piece}"
     assert top.rot == case.rot, f"rotation mismatch for {case.piece}"
@@ -77,7 +76,7 @@ def test_multipiece_set_match(grid_fn: str):
     # Template prepared once; crop+solve is owned by iter_multipiece_payloads.
     placed: list[tuple[int, int]] = []
     try:
-        for _idx, payload in iter_multipiece_payloads(grid_bgr, template, cfg):
+        for _idx, _region, payload in iter_multipiece_payloads(grid_bgr, template, cfg):
             assert payload.matches, "no match returned for a region"
             top = payload.matches[0]
             placed.append((top.row, top.col))

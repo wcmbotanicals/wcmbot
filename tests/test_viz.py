@@ -17,8 +17,6 @@ from wcmbot.viz import (
 def _match(**kw) -> Match:
     base = dict(
         score=1.0,
-        score_raw=1.0,
-        grid_score=1.0,
         rot=0,
         scale=1.0,
         tl=(10, 10),

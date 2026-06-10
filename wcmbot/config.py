@@ -6,9 +6,12 @@ all ``ai_*`` / ``low_score_*``, ``preserve_edges_coarse``, env-var plumbing).
 Coarse-to-fine is an internal search detail, not config.
 
 No grandfathered constants ship: defaults here are *starting references* for the
-Wave-2 bake-off (``grid_center_weight``, ``scale_window``, ``tilt_*``…). The
-harness re-derives or chooses the final values; nothing is sacred except the
-ground-truth positions.
+Wave-2 bake-off (``scale_window``, ``tilt_*``…). The harness re-derives or
+chooses the final values; nothing is sacred except the ground-truth positions.
+
+The bake-off axes (``normalizer``, ``representation``, ``grid_scoring``,
+``backend``) are *dev-time selectors*: the Wave-2 harness sweeps them, ONE value
+per axis ships, and the losing values (and their code) are deleted.
 
 ``crop_x``/``crop_y`` are a **symmetric template-border crop** (px per side): the
 grass template carries a thin non-puzzle frame, so ``imaging.crop_border`` strips
@@ -29,18 +32,27 @@ COLS = 36
 ROWS = 28
 
 # Closed enums — documented for the parallel agents, checked by type-checkers.
-SegMode = Literal["auto", "threshold", "hsv", "rembg"]
+# NOTE: there is deliberately no "auto" seg mode — it would imply an intrinsic
+# mode selector that does not exist (and a real one would have to clear the
+# validated-selector bar of the no-fallbacks directive).
+SegMode = Literal["threshold", "hsv", "rembg"]
 EngineName = Literal["classical", "ai"]  # "ai" is the future feature-match engine
+NormalizerName = Literal["turning_angle", "harris_rect"]  # bake-off axis (Z vs R)
 RepresentationName = Literal["binary", "gray_ccoeff", "edge"]
+GridScoringName = Literal["cells", "cell_window", "soft", "none"]  # axis D1-D4
 BackendName = Literal["opencv", "torch"]
+
+# An HSV range pair: (lower, upper) bounds, each (H, S, V).
+HsvBound = tuple[int, int, int]
+HsvRange = tuple[HsvBound, HsvBound]
 
 
 @dataclass(frozen=True, slots=True)
 class SegmentationConfig:
     """Inputs to the segmenter (``segmentation.py``)."""
 
-    mode: SegMode = "auto"
-    hsv_ranges: list[tuple[list[int], list[int]]] | None = None
+    mode: SegMode = "threshold"
+    hsv_ranges: tuple[HsvRange, ...] | None = None
     # Morphology defaults — legacy starting references (7 / 2 / 2); the Wave-2
     # harness re-derives them. Nothing grandfathered.
     kernel_size: int = 7
@@ -67,14 +79,14 @@ class MatcherConfig:
     tilt_degrees: float = 0.0  # ± tilt search range (0 = rely on deskew)
     tilt_step: float = 0.0
     top_match_count: int = 5
-    grid_center_weight: float = 0.0  # bake-off axis D; 0 until harness-chosen
-    # --- engine selection (bake-off picks the single winner) ---
+    # --- bake-off axes (dev-time selectors; one winner ships, losers deleted) ---
     engine: EngineName = "classical"  # MatchEngine registry key
-    representation: RepresentationName = "binary"  # bake-off axis B (B0/B1/B2)
+    normalizer: NormalizerName = "turning_angle"  # axis A: Z (front-runner) vs R
+    representation: RepresentationName = "binary"  # axis B (B0/B1/B2)
+    grid_scoring: GridScoringName = "cells"  # axis D (D1-D4); D3 adds its
+    # harness-tuned weight as a field WHEN it is implemented — no pre-shaped knob.
     backend: BackendName = "opencv"
     torch_device: str | None = None
-    # --- behaviour ---
-    infer_tabs: bool = True
     segmentation: SegmentationConfig = field(default_factory=SegmentationConfig)
 
 
@@ -85,6 +97,17 @@ _SEG_FIELDS = {f.name for f in fields(SegmentationConfig)}
 # override channel, no dict-or-dataclass dual path — so it is excluded from the
 # directly-settable top fields.
 _TOP_FIELDS = {f.name for f in fields(MatcherConfig)} - {"segmentation"}
+
+
+def _freeze_hsv_ranges(value: object) -> tuple[HsvRange, ...] | None:
+    """Coerce JSON-shaped nested lists into the immutable ``HsvRange`` tuples
+    the frozen config declares (honest typing; hashable config)."""
+    if value is None:
+        return None
+    return tuple(
+        (tuple(int(v) for v in lo), tuple(int(v) for v in hi))  # type: ignore[misc]
+        for lo, hi in value  # type: ignore[union-attr]
+    )
 
 
 def build_matcher_config(
@@ -104,6 +127,8 @@ def build_matcher_config(
             seg_key = key[len(_SEG_PREFIX) :]
             if seg_key not in _SEG_FIELDS:
                 raise ValueError(f"Unknown segmentation override: {key}")
+            if seg_key == "hsv_ranges":
+                value = _freeze_hsv_ranges(value)
             seg_kwargs[seg_key] = value
         elif key in _TOP_FIELDS:
             top_kwargs[key] = value

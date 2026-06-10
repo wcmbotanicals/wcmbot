@@ -12,13 +12,13 @@ threading from the matching API.
 exist); the per-piece ``find_piece`` body + engine land in Wave 2. Public
 signatures are NOT frozen — reworked freely (no backward-compat; legacy in ``old/``).
 
-**Preserved-API params deleted (inertia review).** The legacy per-call knobs
-(``tabs_x``/``tabs_y``, the ``infer_tabs`` param, ``auto_align``) are gone — tabs
-+ deskew are intrinsic to ``normalize``; tab inference is toggled by
-``cfg.infer_tabs``. ``template_rotation`` is resolved **once** at
-``prepare_template`` (the boundary), not threaded per match: singles prepare at
-rotation 0, multipiece at the template's registry ``default_rotation``, so the same
-``MatcherConfig`` serves both.
+**Preserved-API params deleted (inertia review + spirit review).** The legacy
+per-call knobs (``tabs_x``/``tabs_y``, ``infer_tabs``, ``auto_align``) are gone —
+tabs + deskew are intrinsic to ``normalize``, which always runs (search needs its
+deskew + ``core_side_px``), so there is no "inference off" state at all.
+``template_rotation`` is resolved **once** at ``prepare_template`` (the boundary),
+not threaded per match: singles prepare at rotation 0, multipiece at the
+template's registry ``default_rotation``, so the same ``MatcherConfig`` serves both.
 """
 
 from __future__ import annotations
@@ -48,8 +48,7 @@ def prepare_template(
     """
     cropped = crop_border(template_bgr, cfg.crop_x, cfg.crop_y)
     rgb = bgr_to_rgb(rotate_quadrant(cropped, rotation))
-    h, w = rgb.shape[:2]
-    return PreparedTemplate(rgb=rgb, grid=register_grid((h, w), cfg), shape=(h, w))
+    return PreparedTemplate(rgb=rgb, grid=register_grid(rgb.shape[:2], cfg))
 
 
 def find_piece(

@@ -33,7 +33,9 @@ Correctness is defined by the ground-truth cases in `eval/data/` (ported from th
   rot, row, col)` — `eval/data/singles.csv`.
 - **2 multipiece grids**: `many_pieces.jpg` (25) and `difficult_multipiece.jpg` (28), each
   ≥ 24 correct, scored by **set-match** of placed→expected cells — `eval/data/multipiece_expected.json`.
-- **Tab inference**: floor ≥ 12/25 today; **goal ≥ ~80%** (the known weak point).
+- **Tab inference**: floor ≥ 12/25 (`minimum_tab_correct`, enforced in the gate verdict);
+  **goal ≥ ~80%** (the known weak point — see the plan's Open risks for the Wave-1.5
+  real-piece measurement).
 - **No score regression** vs the frozen baseline `eval/baseline.csv` (B0 anchor; enforced
   only under the binary representation).
 
@@ -77,18 +79,27 @@ compatible with our GPL-3.0).
 
 ## Key data structures (stable API)
 
-Current structures (likely to change substantially in rebuild, but good to know):
+Current structures (signatures still rework freely — no backward compat):
 - `MatchPayload`: `template_rgb, template_field, piece_rgb, piece_mask, piece_field,
-  matches: list[Match], template_shape, deskew_deg, tabs_x, tabs_y, tabs_inferred`.
-- `Match` (dataclass): `score, score_raw, grid_score, rot, scale, tl, br, center, row, col,
-  contours`. `row`/`col` are **1-indexed**; tab counts are per-piece, so they live on `MatchPayload`.
-- `PreparedTemplate` (rebuild): `rgb, grid, shape` — a template prepared once (crop+rotate+register).
+  matches: list[Match], tabs_x: int, tabs_y: int, deskew_deg` (tabs always present —
+  the deterministic normalizer always runs; there is no "inference off" state).
+- `Match` (dataclass): `score, rot, scale, tl, br, center, row, col, contours`.
+  `row`/`col` are **1-indexed**; tab counts are per-piece, so they live on `MatchPayload`.
+  `score` is the single ranking value (any decomposition is added by the Wave-2
+  grid-scoring winner).
+- `PreparedTemplate` (rebuild): `rgb, grid` (+ derived `.shape`) — a template prepared
+  once (crop+rotate+register).
+- `MatcherConfig` bake-off axes (dev-time selectors; losers deleted post-bake-off):
+  `normalizer` (turning_angle/harris_rect), `representation` (binary/gray_ccoeff/edge),
+  `grid_scoring` (cells/cell_window/soft/none), `backend` (opencv/torch).
 - Public entry points (rebuild): `prepare_template(template_bgr, cfg, *, rotation=0)`,
   `find_piece(piece_bgr, prepared, cfg)`, `find_piece_in_template(piece_path, template_path, ...)`
   (path convenience shell), `build_matcher_config(overrides)`, `render_primary_views(payload, idx)`,
   `format_match_summary`.
 - Templates: `wcmbot/templates.py::load_template_registry()` → `TemplateSpec`
-  (rows/cols, crop_x/y, default_rotation, auto_align_default, export_width_cm, matcher_overrides).
+  (rows/cols, crop_x/y, default_rotation, export_width_cm, matcher_overrides).
+  `config_for_spec(spec, extra_overrides=None)` is the sole registry→config builder
+  (`extra_overrides` = the harness's bake-off sweep channel). Unknown template ids raise.
 
 ## Commands
 
@@ -101,6 +112,11 @@ playwright install            # for E2E
 pytest -v
 pytest tests/test_functional.py -v   # the ground-truth gate (xfail until Wave 2)
 ruff format && ruff check
+
+# Gate runner (the bake-off instrument)
+python -m eval.harness               # full gate; --singles for the fast subset
+python -m eval.harness --tabs-only   # segment->normalize tab accuracy, both normalizers
+python -m eval.harness --override representation=edge --json   # sweep channel
 
 # Run the app
 uv run python app.py                 # add --accessible (LAN) / --gpu (MPS/CUDA)
