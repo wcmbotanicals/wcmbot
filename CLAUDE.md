@@ -34,10 +34,11 @@ Correctness is defined by the ground-truth cases in `eval/data/` (ported from th
 - **2 multipiece grids**: `many_pieces.jpg` (25) and `difficult_multipiece.jpg` (28), each
   ≥ 24 correct, scored by **set-match** of placed→expected cells — `eval/data/multipiece_expected.json`.
 - **Tab inference**: floor ≥ 12/25 (`minimum_tab_correct`, enforced in the gate verdict);
-  **goal ≥ ~80%** (the known weak point — see the plan's Open risks for the Wave-1.5
-  real-piece measurement).
-- **No score regression** vs the frozen baseline `eval/baseline.csv` (B0 anchor; enforced
-  only under the binary representation).
+  goal ~80% — **achieved in Wave 2** (`--tabs-only`: 45/45 with `turning_angle`).
+- **B0 anchor** vs `eval/baseline.csv`: now compares **raw-vs-raw** (`score_raw` column),
+  and is informational pending a re-freeze — Wave 2 measured that the legacy "binary" was
+  two imageries (blurred sample / crisp grass) and partially fallback-derived; see the
+  plan's Open risks.
 
 Priority: **accuracy first, speed reasonable.** The grass set scores low (raw 0.51–0.58) and
 has the least regression headroom — watch it.

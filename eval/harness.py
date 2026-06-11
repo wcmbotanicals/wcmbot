@@ -95,12 +95,20 @@ def load_singles() -> list[SingleCase]:
 
 
 def load_baseline() -> dict[tuple[str, str], float]:
+    """Per-piece anchor values from the frozen baseline.
+
+    Anchors on ``score_raw`` (the legacy top-1 raw correlation), not
+    ``score``: the legacy ``score`` column folds in its ``+0.03 ×
+    grid-proximity`` bonus, which is the legacy D-axis choice, not
+    correlation quality. Raw-vs-raw is the only apples-to-apples
+    reproduction check across grid-scoring variants. The CSV itself stays
+    frozen — it carries both columns."""
     out: dict[tuple[str, str], float] = {}
     if not BASELINE_CSV.exists():
         return out
     with open(BASELINE_CSV, newline="") as f:
         for r in csv.DictReader(f):
-            out[(r["template_id"], r["piece"])] = float(r["score"])
+            out[(r["template_id"], r["piece"])] = float(r["score_raw"])
     return out
 
 
@@ -142,7 +150,19 @@ class SingleResult:
     runtime_s: float = 0.0
 
 
-def run_singles(overrides: dict[str, object] | None = None) -> list[SingleResult]:
+def _jitter_template(template_bgr, jitter_px: int):
+    """Shift the template content by ``jitter_px`` in x and y (cropping the
+    leading rows/cols) to simulate grid-registration error: every cell centre
+    moves relative to the truth. Used to stress the D-axis scorers — a robust
+    grid scorer must tolerate a few px of registration slack."""
+    if jitter_px <= 0:
+        return template_bgr
+    return template_bgr[jitter_px:, jitter_px:]
+
+
+def run_singles(
+    overrides: dict[str, object] | None = None, jitter_px: int = 0
+) -> list[SingleResult]:
     cases = load_singles()
     results: list[SingleResult] = []
     prepared: dict[
@@ -155,7 +175,10 @@ def run_singles(overrides: dict[str, object] | None = None) -> list[SingleResult
         try:
             if c.template_id not in prepared:
                 prepared[c.template_id] = prepare_template(
-                    load_bgr(os.fspath(spec.template_path)), cfg
+                    _jitter_template(
+                        load_bgr(os.fspath(spec.template_path)), jitter_px
+                    ),
+                    cfg,
                 )
             payload = find_piece(
                 load_bgr(_piece_path(c.template_id, c.piece)),
@@ -503,6 +526,14 @@ def main(argv: list[str] | None = None) -> int:
         "config (repeatable) — the bake-off sweep channel",
     )
     ap.add_argument(
+        "--jitter",
+        type=int,
+        default=0,
+        metavar="PX",
+        help="shift the template by PX px before grid registration (singles "
+        "only) — the D-axis registration-jitter stress for the bake-off",
+    )
+    ap.add_argument(
         "--json", action="store_true", help="emit raw results as JSON (no report)"
     )
     args = ap.parse_args(argv)
@@ -518,7 +549,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2 if any(r.detail for r in tabs) else 0
 
     baseline = load_baseline()
-    singles = run_singles(overrides)
+    singles = run_singles(overrides, jitter_px=args.jitter)
     multi = [] if args.singles else run_multipiece(overrides)
 
     if args.json:

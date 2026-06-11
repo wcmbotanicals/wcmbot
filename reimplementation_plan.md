@@ -197,11 +197,14 @@ losers. Torch backend is parity-checked (identical rankings, speed only).
 - **1 — Modules A–E: DONE.** segmentation, geometry, viz, multipiece, normalize
   (both methods), all unit-tested on synthetic fixtures; `knobs`→`tabs` rename.
 - **1.5 — Spirit review + bake-off prep: DONE** (see Progress).
-- **2 — Bake-off (NEXT, paused for user sign-off):** wire `find_piece`
-  (segment → normalize → engine.search), `search.py`, representations, backends;
-  **first fix the real-piece front-end gaps found in 1.5 (see Open risks)**; sweep
-  the matrix incl. jitter; adopt one combo, delete losers (incl. the watershed-vs-
-  contours separation choice); functional xfails turn live; Torch parity.
+- **2 — Bake-off (IN PROGRESS, ~80%):** front-end fixed (tabs 45/45) and the
+  **full correctness gate passes** under B0-crisp + `soft`: singles 20/20
+  exact, many_pieces 24/25 set-match + tabs 25/25, difficult_multipiece 25/28
+  (mins 24/24/12). `cell_window` trails at 19/20 singles. Coarse-to-fine scale
+  + tilt refine were the unlocking pieces. Only the (documented-unsound)
+  absolute-score anchor still flags. Remaining: jitter stress + B1 full-gate
+  comparison, contours-vs-watershed, adopt-one-combo + delete losers, anchor
+  re-freeze decision, review subagents. See Progress → Wave 2 for the handover.
 - **3 — App & CLI:** `app/` (typed state kills the 127-tuple; ad banners in
   `views.py`), `cli/export_grid.py`, rewrite pyproject/docs/Dockerfile
   (vismatch dropped; rembg/torch optional extras, import-safe on HF CPU).
@@ -222,23 +225,25 @@ losers. Torch backend is parity-checked (identical rankings, speed only).
 
 ## Open risks
 
-- **Real-piece tab inference is currently far below the floor** (Wave-1.5
-  `--tabs-only` measurement, segment→normalize only): Z 3/45, R 11/45 vs the
-  12/25 legacy floor and ~80% goal. Two distinct failure modes confirmed:
-  1. **Sample-piece masks are fragmentary** — Otsu-on-gray catches only the dark
-     printed stripes, so the "clean mask" foundation doesn't exist yet for that
-     set. Remedy is better mask construction (the root-cause insight), e.g.
-     background-vs-foreground segmentation rather than global gray threshold.
-  2. **Method Z cornering fails even on good masks** (grass set): tab tips win
-     the curvature NMS over true corners → garbage quads (deskews of ±30–45° on
-     near-level pieces are the tell). Known gaps: no spacing-validity check on
-     picked peaks; `_order_quad` ambiguous near 45°.
-  This is exactly what 1.5 was meant to surface **before** Wave 2 built on top.
-  Per no-fallbacks, the remedy is better edges/corners, not a hedge.
-- Grass singles score low under the legacy representation (0.51–0.58 raw) — least
-  regression headroom; watch correctness + margin there during the bake-off.
-- A new representation could pass singles yet drop a multipiece edge case below
-  24 — the harness catches this before adoption.
+- **Singles margins are thin on the ex-hard cases** (piece_2/piece_3 ~0.01,
+  grass_piece_4 ~0.004 — it fails under `cell_window` 19/20 but passes under
+  `soft` 20/20; its right-side tab is physically real but glare-washed, so its
+  pattern carries garbage print). The **jitter stress must gate the final
+  combo choice**, not just clean-case correctness.
+- **The B0 absolute-score anchor is measurably unsound** (see Progress → Wave 2
+  discoveries): the legacy "binary" was two different imageries (blurred for
+  sample / crisp+rethreshold for grass via per-template overrides), and the
+  legacy needed its low-score fallback to place several grass singles at all.
+  The harness now anchors raw-vs-raw (`score_raw`), but crisp-B0 magnitudes are
+  systematically ~0.05–0.1 below blurred-legacy sample baselines while being
+  *more* correct. Decision pending (user sign-off): re-freeze a new baseline
+  under the adopted combo at gate-green; keep the legacy CSV as history.
+- A combo could pass singles yet drop a multipiece edge case below 24 — the
+  full-gate runs per leading combo are still outstanding.
+- Multipiece runtime with the engine rebuilt per `find_piece` call (template
+  field re-binarized 25–28× per grid) is wasteful; cache one engine per
+  (template, cfg) when wiring the bake-off runs. Tilt + fine pass multiplied
+  per-piece runtime ~6× (~2–4 s/piece) — fine for accuracy-first, but report it.
 - rembg/torch extras must import-degrade gracefully (HF CPU).
 - Multipiece `expected_tabs` are keyed by 1-based region index; the gate and
   `--tabs-only` use the same (cosmetic) ordering — if region ordering ever
@@ -281,5 +286,82 @@ ground-up/no-backward-compat spirit, then fixes:
 - Housekeeping: `.python-version` pinned to 3.12 (uv otherwise grabs 3.14, which
   has no onnxruntime wheel).
 
-**Next: Wave 2** — fix the front-end on real pieces, wire the pipeline, run the
-bake-off, go green. **Paused for user sign-off.**
+**Wave 2 — IN PROGRESS (~70%); paused for user sign-off / agent handover.**
+
+*Step 1 — front-end fixed (committed): `--tabs-only` went 13/45 → **45/45***
+(Z: singles 20/20, many_pieces 25/25; R trails at 11/45 → axis A is effectively
+decided for `turning_angle`):
+
+- Segmentation: `threshold` (Otsu-on-gray) replaced by **`bg_distance`** — a
+  quadratic Lab trend surface fitted to the border band (absorbs lighting
+  gradients/vignetting spatially) + Mahalanobis distance on the residual
+  (channel weighting measured from the band covariance), Otsu on the distance
+  map. No polarity guard needed (foreground = far-from-background).
+- Method Z cornering: greedy top-4 NMS replaced by **combinatorial quad
+  selection** over 16 candidate peaks — hard side-arc + net-turn filters (a
+  true side nets ~0°; spanning a corner picks up ±90°), scored by area ×
+  rectangularness × side-uniformity × chord-hug (low-quantile chord deviation,
+  kills the all-tab "tip diamond" and hybrid quads). Deskew = circular mean of
+  all 4 side angles (top-edge-only was ±3° noisy and cost real correlation).
+- **Ground-truth correction (user-approved)**: `grass_piece_4` (0,0)→(1,0),
+  `grass_piece_5` (1,1)→(2,1). Full-res photos show real printed tabs; the
+  frozen values had been asserted from the legacy fill-ratio heuristic's own
+  output (the legacy mask saw the tabs too — only its heuristic missed them).
+
+*Step 2 — pipeline wired; the **full correctness gate passes** under B0-crisp
++ `soft`* (singles 20/20 exact; many_pieces detected 25/25, set-match 24/25,
+tabs 25/25; difficult_multipiece detected 28/28, set-match 25/28; ~90 s per
+grid). `cell_window` trails at 19/20 singles (`grass_piece_4` by 0.004 — see
+Open risks). `grid_scoring` default switched to `soft` (the measured leader)
+so the now-live functional tests run the leading combo:
+
+- `representation.py`: B0 **crisp** binary (CLAHE→Otsu template / masked-median
+  piece, re-threshold after every resize, no blur anywhere); B1 gray with
+  masked-mean subtraction at finalize; B2 Scharr **at match scale** (gradients
+  in `finalize`, after rotate/resize — full-res edges downscaled 30× measure
+  0/20). `finalize(pattern, mask)` is the per-combo representation hook.
+- `backend.py`: OpenCV `TM_CCORR_NORMED` (pattern pre-masked, legacy
+  semantics); Torch conv-based equivalent, unit-parity-checked (atol 2e-4).
+- `search.py` (`ClassicalEngine`): 4 cardinals × tilt refine (±2°, step 2) ×
+  **coarse-to-fine scale** (6 coarse steps over `scale_window`, then the top 6
+  (rot,tilt,scale) combos re-run at ±2.5%/5 fine steps — crisp correlation is
+  ~1%-scale-sensitive, measured). D-axes implemented: D1 `cells` (dead: samples
+  off-peak, 4/20), D2 `cell_window` (max-filter ± cell/4 window **+ residual
+  penalty** — measured: true placements land 4–10 px from their cell centre,
+  junk texture matches ~23 px off-grid; user-spotted discriminator), D3 `soft`
+  (legacy-shaped +0.03·proximity), D4 `none`. `pipeline.find_piece`: segment →
+  normalize → deskew-level (corners carried through the exact affine) → crop →
+  engine. Unit tests in `tests/test_matching.py`.
+- Harness: anchor now compares **raw-vs-raw** (`score_raw` column; the legacy
+  `score` folds in its grid bonus); new `--jitter PX` flag shifts the template
+  before registration (the D-axis stress).
+- Config: `scale_window` default (0.92, 1.12) — pieces are die-cut up to ~10%
+  larger than their printed cell (measured); `tilt_range_deg`/`tilt_step_deg`
+  reinstated — tilt covers **print-to-cut rotation tolerance** (~±2°), which
+  contour deskew cannot observe by definition (measured on piece_3).
+
+*Discoveries that reshape the bake-off (the struggles — read before resuming):*
+
+1. **The legacy "binary" was two imageries.** The pre-rebuild grass
+   `matcher_overrides` carried `binarize_blur_ksz: null, match_blur_ksz: null,
+   resize_rethreshold: true` — grass ran crisp while sample ran blurred. Blurred
+   patterns are "mush" that correlates 0.66–0.78 with any bright template
+   region (all grass singles mis-place). Crisp-B0 is the promoted single form;
+   blur experiments (B0′) measurably regress grass.
+2. **The legacy could not place several grass singles without its low-score
+   fallback** (verified by running `old/` directly, fallback disabled): the
+   frozen grass baselines partially encode fallback-path outputs. The absolute
+   anchor is therefore informational until re-frozen under the adopted combo.
+3. piece_2/piece_3 (all-tab, self-similar maze print) were the hard pair across
+   every representation: fixed by fine-scale refinement + the residual penalty.
+   B1 `gray_ccoeff` performs ≈ B0-crisp (18/20 before the fine pass landed);
+   B2 `edge` is weak (6/20). High-pass field, colour CCORR, 2× field, masked
+   matchTemplate, and core-only masks were all measured and did NOT help —
+   don't re-litigate without new evidence (probe scripts in `tmp/wave2_diag/`).
+
+*Remaining for Wave 2 (in order):* full-gate (multipiece) runs for
+B0-crisp/B1 × soft/cell_window; `--jitter 2/4` stress; contours-vs-watershed
+measurement; adopt ONE combo and delete losers (incl. `harris_rect`, losing
+representations/scorers, axis enums collapse); engine cache per
+(template, cfg) for multipiece; baseline re-freeze decision (user); turn
+`tests/test_functional.py` xfails live; review subagents; report.

@@ -55,6 +55,30 @@ def rotate_quadrant(img: np.ndarray, rotation: int) -> np.ndarray:
     return np.ascontiguousarray(np.rot90(img, k=k))
 
 
+def rotate_expand_matrix(
+    shape_hw: tuple[int, int], angle_deg: float
+) -> tuple[np.ndarray, tuple[int, int]]:
+    """The affine matrix and output ``(width, height)`` used by
+    :func:`rotate_expand` — exposed so callers can map *points* through the
+    exact same transform (e.g. carrying the normalizer's core corners along
+    with a deskew rotation). Positive ``angle_deg`` is clockwise."""
+    h, w = int(shape_hw[0]), int(shape_hw[1])
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), -float(angle_deg), 1.0)
+    cos = abs(M[0, 0])
+    sin = abs(M[0, 1])
+    nw = int(h * sin + w * cos)
+    nh = int(h * cos + w * sin)
+    M[0, 2] += nw / 2 - w / 2
+    M[1, 2] += nh / 2 - h / 2
+    return M, (nw, nh)
+
+
+def transform_points(points: np.ndarray, M: np.ndarray) -> np.ndarray:
+    """Apply a 2x3 affine matrix to an (N, 2) array of (x, y) points."""
+    pts = np.asarray(points, dtype=np.float64)
+    return pts @ M[:, :2].T + M[:, 2]
+
+
 def rotate_expand(
     img: np.ndarray,
     angle_deg: float,
@@ -64,14 +88,7 @@ def rotate_expand(
 ) -> np.ndarray:
     """Rotate around the centre by an arbitrary angle, expanding the canvas to
     avoid clipping. Positive ``angle_deg`` is clockwise."""
-    h, w = img.shape[:2]
-    M = cv2.getRotationMatrix2D((w / 2, h / 2), -float(angle_deg), 1.0)
-    cos = abs(M[0, 0])
-    sin = abs(M[0, 1])
-    nw = int(h * sin + w * cos)
-    nh = int(h * cos + w * sin)
-    M[0, 2] += nw / 2 - w / 2
-    M[1, 2] += nh / 2 - h / 2
+    M, (nw, nh) = rotate_expand_matrix(img.shape[:2], angle_deg)
     return cv2.warpAffine(
         img,
         M,

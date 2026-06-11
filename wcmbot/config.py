@@ -73,22 +73,27 @@ class MatcherConfig:
     # template load — geometry registers on the already-cropped image, never sees it.
     crop_x: int = 0
     crop_y: int = 0
-    # --- search (tight, deterministic; front-end supplies scale/tilt/tabs) ---
-    # A tight ±8% refine around the front-end's deterministic scale — NOT a ported
-    # value: the legacy code ran a coarse ±20% linspace(0.8, 1.2, 11) sweep, now
-    # replaced by corner-derived scale + this refine. (0.92, 1.08) is only a
-    # starting reference; Wave-2 sizes the window to the measured corner-scale error.
-    scale_window: tuple[float, float] = (0.92, 1.08)  # ± refine around est scale
+    # --- search (tight, deterministic; front-end supplies scale/deskew/tabs) ---
+    # Refine window around the front-end's corner-derived scale. Asymmetric by
+    # measurement (Wave 2): a physical piece is die-cut slightly *larger* than
+    # its printed cell (cut tolerance) — measured optima sit at 1.00-1.12 of
+    # the corner-derived estimate, never far below 0.95.
+    scale_window: tuple[float, float] = (0.92, 1.12)
     rotations: tuple[int, ...] = (0, 90, 180, 270)
-    tilt_degrees: float = 0.0  # ± tilt search range (0 = rely on deskew)
-    tilt_step: float = 0.0
+    # Small ± tilt refine (deg) around the deskew-leveled piece. This is NOT a
+    # hedge: it covers print-to-cut rotation tolerance — the printed image can
+    # sit rotated ~1-2° relative to the die-cut outline, which contour-based
+    # deskew cannot see by definition (measured on piece_3). 0 disables.
+    tilt_range_deg: float = 2.0
+    tilt_step_deg: float = 2.0
     top_match_count: int = 5
     # --- bake-off axes (dev-time selectors; one winner ships, losers deleted) ---
     engine: EngineName = "classical"  # MatchEngine registry key
     normalizer: NormalizerName = "turning_angle"  # axis A: Z (front-runner) vs R
     representation: RepresentationName = "binary"  # axis B (B0/B1/B2)
-    grid_scoring: GridScoringName = "cells"  # axis D (D1-D4); D3 adds its
-    # harness-tuned weight as a field WHEN it is implemented — no pre-shaped knob.
+    grid_scoring: GridScoringName = "soft"  # axis D (D1-D4). Default = the
+    # current measured leader (20/20 singles; `cells` measures 4/20 — it
+    # samples off-peak). The bake-off finalizes this and deletes the losers.
     backend: BackendName = "opencv"
     torch_device: str | None = None
     segmentation: SegmentationConfig = field(default_factory=SegmentationConfig)

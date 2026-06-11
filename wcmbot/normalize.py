@@ -161,10 +161,20 @@ def _rectangularness(quad: np.ndarray) -> float:
 
 
 def _deskew_from_quad(quad: np.ndarray) -> float:
-    """Signed in-plane tilt (deg) of the top edge (TL->TR), wrapped to (-45, 45].
-    The piece is leveled by ``imaging.rotate_expand(piece, -deskew)``."""
-    top = quad[1] - quad[0]
-    angle = float(np.degrees(np.arctan2(top[1], top[0])))
+    """Signed in-plane tilt (deg) of the core quad, wrapped to (-45, 45].
+
+    Averages all four side angles (circularly, on 4θ so the mod-90 wrap is
+    handled) instead of trusting the top edge alone: corner localization
+    jitter of a few px swings a single side by several degrees, and a 2°
+    deskew error measurably costs ~0.05 of crisp-binary correlation. The
+    piece is leveled by ``imaging.rotate_expand(piece, -deskew)``."""
+    vecs = [quad[(i + 1) % 4] - quad[i] for i in range(4)]
+    angles4 = [4.0 * np.arctan2(v[1], v[0]) for v in vecs]
+    mean4 = np.arctan2(
+        float(np.mean([np.sin(a) for a in angles4])),
+        float(np.mean([np.cos(a) for a in angles4])),
+    )
+    angle = float(np.degrees(mean4 / 4.0))
     return ((angle + 45.0) % 90.0) - 45.0
 
 

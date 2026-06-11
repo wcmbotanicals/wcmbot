@@ -23,12 +23,30 @@ template's registry ``default_rotation``, so the same ``MatcherConfig`` serves b
 
 from __future__ import annotations
 
+from dataclasses import replace
+
+import cv2
 import numpy as np
 
 from .config import MatcherConfig, build_matcher_config
 from .geometry import register_grid
-from .imaging import bgr_to_rgb, crop_border, load_bgr, rotate_quadrant
+from .imaging import (
+    bgr_to_rgb,
+    crop_border,
+    load_bgr,
+    rotate_expand_matrix,
+    rotate_quadrant,
+    to_bgr,
+    transform_points,
+)
+from .matching import get_engine
+from .normalize import PieceNorm, get_normalizer
 from .payload import MatchPayload, PreparedTemplate
+from .segmentation import get_segmenter
+
+# Deskew angles below this are noise (and a warp would only cost interpolation
+# blur), so the piece is matched as-is.
+_MIN_DESKEW_DEG = 0.1
 
 
 def prepare_template(
@@ -51,19 +69,60 @@ def prepare_template(
     return PreparedTemplate(rgb=rgb, grid=register_grid(rgb.shape[:2], cfg))
 
 
+def _level_piece(
+    piece_bgr: np.ndarray, mask: np.ndarray, norm: PieceNorm
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Rotate the piece level by ``-deskew`` (so the search needs only the 4
+    cardinal rotations), carrying the mask (nearest-neighbour) and the core
+    corners through the exact same affine. Returns (piece, mask, corners)."""
+    if abs(norm.deskew_deg) < _MIN_DESKEW_DEG:
+        return piece_bgr, mask, norm.core_corners
+    matrix, (nw, nh) = rotate_expand_matrix(piece_bgr.shape[:2], -norm.deskew_deg)
+    piece = cv2.warpAffine(piece_bgr, matrix, (nw, nh), flags=cv2.INTER_LINEAR)
+    mask = cv2.warpAffine(mask, matrix, (nw, nh), flags=cv2.INTER_NEAREST)
+    return piece, mask, transform_points(norm.core_corners, matrix)
+
+
 def find_piece(
     piece_bgr: np.ndarray,
     template: PreparedTemplate,
     cfg: MatcherConfig,
 ) -> MatchPayload:
     """Match one piece (BGR array) against an already-:func:`prepare_template`-d
-    template. The array-based matching core — no disk IO, no template prep. Public API.
+    template. The array-based matching core — no disk IO, no template prep.
+    Public API.
 
-    TODO(Wave 2): segment -> normalize -> ``engine = get_engine(cfg, template)`` ->
-    ``engine.search(piece_rgb, piece_mask, norm, cfg)`` -> assemble MatchPayload.
+    segment -> normalize -> deskew-level -> crop to the mask -> engine search.
     One committed method per stage; no fallbacks.
     """
-    raise NotImplementedError("Wave 2: find_piece orchestration")
+    piece_bgr = to_bgr(piece_bgr)
+    mask = get_segmenter(cfg).mask(piece_bgr, cfg)
+    norm = get_normalizer(cfg).normalize(piece_bgr, mask, cfg)
+
+    piece_level, mask_level, corners = _level_piece(piece_bgr, mask, norm)
+    ys, xs = np.nonzero(mask_level)
+    if xs.size == 0:
+        raise ValueError("find_piece: piece mask is empty after leveling")
+    x0, y0 = int(xs.min()), int(ys.min())
+    piece_crop = piece_level[y0 : int(ys.max()) + 1, x0 : int(xs.max()) + 1]
+    mask_crop = mask_level[y0 : int(ys.max()) + 1, x0 : int(xs.max()) + 1]
+    norm_crop = replace(norm, core_corners=corners - np.array([x0, y0]))
+
+    piece_rgb = bgr_to_rgb(piece_crop)
+    engine = get_engine(cfg, template)
+    matches = engine.search(piece_rgb, mask_crop, norm_crop, cfg)
+    piece_field, _ = engine.piece_pattern(piece_rgb, mask_crop)
+    return MatchPayload(
+        template_rgb=template.rgb,
+        template_field=engine.field,
+        piece_rgb=piece_rgb,
+        piece_mask=mask_crop,
+        piece_field=piece_field,
+        matches=matches,
+        tabs_x=norm.tabs_x,
+        tabs_y=norm.tabs_y,
+        deskew_deg=norm.deskew_deg,
+    )
 
 
 def find_piece_in_template(

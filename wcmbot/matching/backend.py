@@ -1,48 +1,86 @@
 """Correlation backends (speed primitive; rankings must be identical).
 
-**Wave-0 contract.** A masked NCC-style score map: given a template ``field``, a
-piece ``pattern`` and its ``mask``, return a score map over positions. OpenCV is
-the reference (HF CPU). Torch is an optional GPU accelerator that must be
-**parity-checked** against OpenCV in Wave 2 (same rankings, speed only).
+A CCORR_NORMED score map: given a template ``field`` and a finalized piece
+``pattern`` (already masked by its representation — zeros outside the mask),
+return the score over every position. OpenCV is the reference (HF Spaces CPU
+is the deployment floor). Torch is an optional GPU accelerator that is
+parity-checked against OpenCV in Wave 2 (identical rankings, speed only).
+
+The masking semantics are deliberately the legacy ones: the pattern is
+*zeroed* outside the mask before TM_CCORR_NORMED (so the pattern's norm only
+counts mask pixels, while the field's norm covers the full window). This is
+what the frozen ``baseline.csv`` scores mean — switching to mask-aware
+normalization would change every magnitude and break the B0 anchor.
 """
 
 from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
+import cv2
 import numpy as np
 
 
 @runtime_checkable
 class CorrelationBackend(Protocol):
-    def match(
-        self, field: np.ndarray, pattern: np.ndarray, mask: np.ndarray | None
-    ) -> np.ndarray:
-        """Return an NCC-style score map (float32)."""
+    def match(self, field: np.ndarray, pattern: np.ndarray) -> np.ndarray:
+        """Return the CCORR_NORMED score map (float32, shape
+        ``(Hf - Hp + 1, Wf - Wp + 1)``)."""
         ...
 
 
 class OpenCVBackend:
-    """Reference backend via cv2.matchTemplate (TM_CCORR/CCOEFF + mask).
-    TODO(Wave 2)."""
+    """Reference backend via ``cv2.matchTemplate`` (TM_CCORR_NORMED)."""
 
-    def match(
-        self, field: np.ndarray, pattern: np.ndarray, mask: np.ndarray | None
-    ) -> np.ndarray:
-        raise NotImplementedError("Wave 2: OpenCVBackend.match")
+    def match(self, field: np.ndarray, pattern: np.ndarray) -> np.ndarray:
+        return cv2.matchTemplate(
+            field.astype(np.float32), pattern.astype(np.float32), cv2.TM_CCORR_NORMED
+        )
 
 
 class TorchBackend:
-    """Optional GPU backend (conv-based NCC). Lazy torch import; parity with
-    OpenCV is a Wave-2 gate. TODO(Wave 2)."""
+    """Optional GPU backend: conv2d-based CCORR_NORMED.
+
+    ``res = conv(F, P) / sqrt(conv(F², 1) · Σ P²)`` — the same quantity
+    ``cv2.matchTemplate`` computes. Torch is imported lazily; selecting this
+    backend without torch installed raises (config-time choice, never a
+    runtime fallback)."""
 
     def __init__(self, device: str | None = None) -> None:
         self.device = device
 
-    def match(
-        self, field: np.ndarray, pattern: np.ndarray, mask: np.ndarray | None
-    ) -> np.ndarray:
-        raise NotImplementedError("Wave 2: TorchBackend.match")
+    def _torch(self):
+        try:
+            import torch  # noqa: PLC0415 - lazy optional dependency
+        except ImportError as exc:  # pragma: no cover - exercised without torch
+            raise RuntimeError(
+                "torch is not installed; install the optional 'torch' extra or "
+                "select backend='opencv'."
+            ) from exc
+        return torch
+
+    def _resolve_device(self, torch) -> str:
+        if self.device:
+            return self.device
+        if torch.cuda.is_available():
+            return "cuda"
+        if torch.backends.mps.is_available():
+            return "mps"
+        return "cpu"
+
+    def match(self, field: np.ndarray, pattern: np.ndarray) -> np.ndarray:
+        torch = self._torch()
+        device = self._resolve_device(torch)
+        with torch.no_grad():
+            f = torch.from_numpy(np.ascontiguousarray(field, dtype=np.float32))
+            p = torch.from_numpy(np.ascontiguousarray(pattern, dtype=np.float32))
+            f = f.to(device)[None, None]
+            p = p.to(device)[None, None]
+            num = torch.nn.functional.conv2d(f, p)
+            f_sq = torch.nn.functional.conv2d(f * f, torch.ones_like(p))
+            denom = torch.sqrt(f_sq.clamp_min(0) * float((p * p).sum()))
+            res = num / denom.clamp_min(1e-12)
+            return res[0, 0].cpu().numpy()
 
 
 def get_backend(name: str, device: str | None = None) -> CorrelationBackend:
