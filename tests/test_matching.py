@@ -1,8 +1,8 @@
-"""Unit tests for the matching package (representations / backends / search)
+"""Unit tests for the matching package (representation / backends / search)
 on synthetic fixtures. The real-image correctness gate lives in
 ``tests/test_functional.py`` + ``eval/harness.py``; these tests pin the
 mechanics: shapes, masking, rotation bookkeeping, and that a piece cut from a
-known cell is found at that cell under every D-axis scorer and rotation.
+known cell is found at that cell under every rotation.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from wcmbot.geometry import register_grid
 from wcmbot.imaging import rotate_quadrant
 from wcmbot.matching import ClassicalEngine, get_engine
 from wcmbot.matching.backend import OpenCVBackend, TorchBackend, get_backend
-from wcmbot.matching.representation import get_representation
+from wcmbot.matching.representation import BinaryRepresentation
 from wcmbot.matching.search import _rotate_point_quadrant
 from wcmbot.normalize import PieceNorm
 from wcmbot.payload import PreparedTemplate
@@ -115,11 +115,10 @@ def test_torch_backend_absent_raises_clear_error():
 
 
 # --------------------------------------------------------------------------- #
-# representations
+# representation
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("name", ["binary", "gray_ccoeff", "edge"])
-def test_representation_shapes_and_masking(name):
-    rep = get_representation(name)
+def test_representation_shapes_and_masking():
+    rep = BinaryRepresentation()
     template = _template_rgb()
     field = rep.template_field(template)
     assert field.dtype == np.float32
@@ -132,12 +131,8 @@ def test_representation_shapes_and_masking(name):
     assert pattern.shape == (CELL, CELL)
     final = rep.finalize(pattern, mask_f)
     assert final.dtype == np.float32
+    assert set(np.unique(final)) <= {0.0, 255.0}  # crisp: hard 0/255 only
     assert float(np.abs(final[0]).sum()) == 0.0  # masked-out rows stay zero
-
-
-def test_unknown_representation_raises():
-    with pytest.raises(ValueError, match="Unknown representation"):
-        get_representation("hopes_and_dreams")
 
 
 # --------------------------------------------------------------------------- #
@@ -152,18 +147,10 @@ def test_rotate_point_quadrant_matches_image_rotation():
         assert rotated[int(y), int(x)] == 1
 
 
-@pytest.mark.parametrize("grid_scoring", ["cells", "cell_window", "soft", "none"])
 @pytest.mark.parametrize("rot", [0, 90, 180, 270])
-def test_search_places_cut_cell(grid_scoring, rot):
+def test_search_places_cut_cell(rot):
     template = _template_rgb()
-    cfg = build_matcher_config(
-        {
-            "cols": COLS,
-            "rows": ROWS,
-            "representation": "gray_ccoeff",
-            "grid_scoring": grid_scoring,
-        }
-    )
+    cfg = build_matcher_config({"cols": COLS, "rows": ROWS})
     prepared = _prepared(template)
     engine = get_engine(cfg, prepared)
     assert isinstance(engine, ClassicalEngine)

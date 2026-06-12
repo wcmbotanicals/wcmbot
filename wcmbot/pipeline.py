@@ -8,10 +8,6 @@ that bundle. This kills the per-piece template reload/recrop/rerotate the
 multipiece loop used to pay (once per region) and removes template-path/rotation
 threading from the matching API.
 
-**Wave-0 scaffold (Wave-2 wiring).** ``prepare_template`` is real (its primitives
-exist); the per-piece ``find_piece`` body + engine land in Wave 2. Public
-signatures are NOT frozen — reworked freely (no backward-compat; legacy in ``old/``).
-
 **Preserved-API params deleted (inertia review + spirit review).** The legacy
 per-call knobs (``tabs_x``/``tabs_y``, ``infer_tabs``, ``auto_align``) are gone —
 tabs + deskew are intrinsic to ``normalize``, which always runs (search needs its
@@ -40,7 +36,7 @@ from .imaging import (
     transform_points,
 )
 from .matching import get_engine
-from .normalize import PieceNorm, get_normalizer
+from .normalize import PieceNorm, normalize_piece
 from .payload import MatchPayload, PreparedTemplate
 from .segmentation import get_segmenter
 
@@ -60,9 +56,8 @@ def prepare_template(
     Resolves all template-side, piece-independent work at the boundary so every
     piece can match against the returned bundle without redoing it. ``rotation``
     is a cardinal multiple of 90 (singles use 0; multipiece passes the template's
-    registry ``default_rotation``). The result is **representation-independent**
-    (the correlation field is owned/built by the engine from ``rgb``), so a Wave-2
-    bake-off over representations prepares the template only once.
+    registry ``default_rotation``). The result is **representation-independent**:
+    the correlation field is owned/built by the engine from ``rgb``.
     """
     cropped = crop_border(template_bgr, cfg.crop_x, cfg.crop_y)
     rgb = bgr_to_rgb(rotate_quadrant(cropped, rotation))
@@ -97,7 +92,7 @@ def find_piece(
     """
     piece_bgr = to_bgr(piece_bgr)
     mask = get_segmenter(cfg).mask(piece_bgr, cfg)
-    norm = get_normalizer(cfg).normalize(piece_bgr, mask, cfg)
+    norm = normalize_piece(mask)
 
     piece_level, mask_level, corners = _level_piece(piece_bgr, mask, norm)
     ys, xs = np.nonzero(mask_level)

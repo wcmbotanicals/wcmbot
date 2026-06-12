@@ -15,13 +15,15 @@ occupies in a known puzzle **template** image. It is a *match-piece-to-template 
   `media/templates/templates.json`). Pieces live under `media/pieces/<template_id>/`.
 - Deployment targets: **HuggingFace Spaces (CPU)** must work; **local GPU** optional.
 
-## ⚠️ Current status: mid-rebuild
+## ⚠️ Current status: mid-rebuild (Waves 0–2 done; Wave 3 app/CLI next)
 
-The legacy code works but has decayed (`wcmbot/matcher.py` ≈ 5072 lines; `app.py` ≈ 1919
-lines; heavy redundancy). We are doing a **ground-up rebuild** on a new branch off
-`copilot/add-ai-matching-method`. **Before writing rebuild code, read
-`reimplementation_plan.md` end-to-end** — it is the source of truth for architecture and
-decisions. Legacy code will move to `old/` (reference only, not run).
+The legacy code decayed (`old/wcmbot/matcher.py` ≈ 5072 lines; `old/app.py` ≈ 1919 lines),
+so we are doing a **ground-up rebuild** on branch `rebuild`. **Before writing rebuild
+code, read `reimplementation_plan.md` end-to-end** — it is the source of truth for
+architecture and decisions. Legacy code lives in `old/` (reference only, not run). The
+matching core is rebuilt and gate-green: the Wave-2 bake-off adopted **turning-angle
+front-end × crisp-binary representation × soft grid prior × contour separation** and the
+losing code is deleted.
 
 ## The ground-truth gate (never regress this)
 
@@ -34,14 +36,14 @@ Correctness is defined by the ground-truth cases in `eval/data/` (ported from th
 - **2 multipiece grids**: `many_pieces.jpg` (25) and `difficult_multipiece.jpg` (28), each
   ≥ 24 correct, scored by **set-match** of placed→expected cells — `eval/data/multipiece_expected.json`.
 - **Tab inference**: floor ≥ 12/25 (`minimum_tab_correct`, enforced in the gate verdict);
-  goal ~80% — **achieved in Wave 2** (`--tabs-only`: 45/45 with `turning_angle`).
-- **B0 anchor** vs `eval/baseline.csv`: now compares **raw-vs-raw** (`score_raw` column),
-  and is informational pending a re-freeze — Wave 2 measured that the legacy "binary" was
-  two imageries (blurred sample / crisp grass) and partially fallback-derived; see the
-  plan's Open risks.
+  goal ~80% — **achieved in Wave 2** (`--tabs-only`: 45/45).
+- **Baseline anchor** vs `eval/baseline.csv`: frozen from a gate-green run of the adopted
+  Wave-2 combo (`--freeze-baseline`; refuses unless all singles pass), so the comparison
+  is like-for-like. Legacy scores live in `eval/baseline_legacy.csv` (history only — the
+  legacy "binary" was two imageries and partially fallback-derived; anchors nothing).
 
-Priority: **accuracy first, speed reasonable.** The grass set scores low (raw 0.51–0.58) and
-has the least regression headroom — watch it.
+Priority: **accuracy first, speed reasonable.** Multipiece set-match sits near its floor
+(24/25, 25/28 vs min 24) and singles margins are thin on piece_3 (~0.011) — watch both.
 
 ## Rebuild principles (from the user)
 
@@ -86,13 +88,15 @@ Current structures (signatures still rework freely — no backward compat):
   the deterministic normalizer always runs; there is no "inference off" state).
 - `Match` (dataclass): `score, rot, scale, tl, br, center, row, col, contours`.
   `row`/`col` are **1-indexed**; tab counts are per-piece, so they live on `MatchPayload`.
-  `score` is the single ranking value (any decomposition is added by the Wave-2
-  grid-scoring winner).
-- `PreparedTemplate` (rebuild): `rgb, grid` (+ derived `.shape`) — a template prepared
-  once (crop+rotate+register).
-- `MatcherConfig` bake-off axes (dev-time selectors; losers deleted post-bake-off):
-  `normalizer` (turning_angle/harris_rect), `representation` (binary/gray_ccoeff/edge),
-  `grid_scoring` (cells/cell_window/soft/none), `backend` (opencv/torch).
+  `score` = raw correlation + `cfg.grid_weight` × cell-centre proximity (the adopted
+  soft prior; weight 0.06 harness-derived).
+- `PreparedTemplate`: `rgb, grid` (+ derived `.shape`) — a template prepared once
+  (crop+rotate+register); identity semantics + weakref support (`matching.get_engine`
+  memoizes one engine per (template, cfg) in a weak-keyed cache).
+- The bake-off axes are **gone** (resolved in Wave 2; losers deleted). Remaining
+  `MatcherConfig` selectors: `backend` (opencv/torch — deployment choice) and `engine`
+  (`classical`; `"ai"` is the reserved future seam). The front-end is
+  `normalize.normalize_piece(mask)`.
 - Public entry points (rebuild): `prepare_template(template_bgr, cfg, *, rotation=0)`,
   `find_piece(piece_bgr, prepared, cfg)`, `find_piece_in_template(piece_path, template_path, ...)`
   (path convenience shell), `build_matcher_config(overrides)`, `render_primary_views(payload, idx)`,
@@ -111,13 +115,15 @@ playwright install            # for E2E
 
 # Tests / lint (run after any change — see AGENTS.md)
 pytest -v
-pytest tests/test_functional.py -v   # the ground-truth gate (xfail until Wave 2)
+pytest tests/test_functional.py -v   # the ground-truth gate (live; slow, real images)
 ruff format && ruff check
 
-# Gate runner (the bake-off instrument)
+# Gate runner
 python -m eval.harness               # full gate; --singles for the fast subset
-python -m eval.harness --tabs-only   # segment->normalize tab accuracy, both normalizers
-python -m eval.harness --override representation=edge --json   # sweep channel
+python -m eval.harness --tabs-only   # segment->normalize tab accuracy (no matching)
+python -m eval.harness --override grid_weight=0.03 --json   # sweep channel
+python -m eval.harness --jitter 4    # registration-jitter stress (singles only)
+python -m eval.harness --freeze-baseline   # re-anchor after an accepted change
 
 # Run the app
 uv run python app.py                 # add --accessible (LAN) / --gpu (MPS/CUDA)

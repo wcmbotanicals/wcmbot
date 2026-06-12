@@ -26,11 +26,13 @@ semantics-free** — ground-truth positions never change; `minimum_*` values in
   expected cells — `eval/data/multipiece_expected.json`.
 - **Tab floor:** ≥ 12/25 on the tab-checked grid (`minimum_tab_correct`, part of the
   gate verdict). **Goal: ~80%** — the user-flagged weak point.
-- **B0 anchor:** absolute per-piece score vs frozen `eval/baseline.csv` is enforced
-  **only under `representation == "binary"`** (faithful-reproduction check). Across
-  representations, score magnitudes are apples-to-oranges; the
-  representation-invariant confidence signal is the **top1-top2 margin** (reported
-  per piece).
+- **Baseline anchor:** absolute per-piece score vs `eval/baseline.csv`, which is
+  frozen from a gate-green run of the **adopted combo** (`--freeze-baseline`;
+  refuses unless all singles pass) — like-for-like by construction, catching
+  silent match-quality drops. The legacy-matcher scores live on as
+  `eval/baseline_legacy.csv` (history only, never loaded: the legacy "binary" was
+  two imageries and several grass values came from its fallback path). The
+  top1-top2 **margin** is reported per piece as the confidence signal.
 
 Priority: **accuracy first; speed reasonable** (reported, not gated).
 
@@ -57,8 +59,8 @@ wcmbot/
   imaging.py         # load/convert, pad, rotate (one CW sign convention), resize, crop_border
   segmentation.py    # Segmenter protocol; ClassicalSegmenter; optional RembgSegmenter; mask_boundary
   geometry.py        # GridRegistration (cell centres, px<->cell), core_side_to_scale
-  normalize.py       # piece front-end: corners -> deskew/core_side_px/per-side flat|tab|hole -> tabs
-  matching/          # Representation + CorrelationBackend + MatchEngine protocols; search.py (Wave 2)
+  normalize.py       # piece front-end: normalize_piece(mask) -> deskew/core_side_px/per-side flat|tab|hole -> tabs
+  matching/          # BinaryRepresentation + CorrelationBackend + MatchEngine; search.py (soft-prior search)
   pipeline.py        # prepare_template() + find_piece() core; find_piece_in_template() path shell
   multipiece.py      # find_multipiece_regions, iter_region_crops, iter_multipiece_payloads
   viz.py             # grid/piece overlays, multipiece overview (UI-agnostic)
@@ -74,31 +76,34 @@ tests/               # test_contracts.py (live pins), test_functional.py (gate, 
 ### Key contracts (current — signatures still rework freely, no backward compat)
 
 - **`Match`**: `score, rot, scale, tl, br, center, row, col, contours` (`row`/`col`
-  1-indexed). `score` is the single ranking value — whether it decomposes (raw +
-  grid prior) is decided by the D-axis winner, which adds its own fields.
+  1-indexed). `score` is the single ranking value: raw correlation +
+  `grid_weight` × cell-centre proximity (the adopted soft prior).
 - **`MatchPayload`**: `template_rgb, template_field, piece_rgb, piece_mask,
   piece_field, matches, tabs_x: int, tabs_y: int, deskew_deg`. Tabs are always
   present (normalize always runs — search needs deskew + `core_side_px` anyway);
   there is no "inference off" state. Viz treats `*_field` as opaque.
-- **`MatcherConfig`** (frozen+slots): grid `(cols, rows)`, `crop_x`/`crop_y`
-  (symmetric border crop applied **once** by `imaging.crop_border` at template
-  load; geometry registers on the cropped image at origin 0), `scale_window`
-  (±refine around the corner-derived scale), `rotations`, `tilt_*`,
-  `top_match_count`, and the **bake-off axes** `engine` / `normalizer` (Z
-  `turning_angle` vs R `harris_rect`) / `representation` (B0/B1/B2) /
-  `grid_scoring` (`cells`/`cell_window`/`soft`/`none`) / `backend`, plus
-  `segmentation`. Seg overrides go **only** through flat `seg_` keys; unknown keys
-  raise. Seg modes: `threshold`/`hsv`/`rembg` (no "auto" — it would imply a
+- **`MatcherConfig`** (frozen+slots, hashable — the engine cache keys on it):
+  grid `(cols, rows)`, `crop_x`/`crop_y` (symmetric border crop applied **once**
+  by `imaging.crop_border` at template load; geometry registers on the cropped
+  image at origin 0), `scale_window` (±refine around the corner-derived scale),
+  `rotations`, `tilt_*`, `top_match_count`, `grid_weight` (soft-prior weight,
+  harness-derived 0.06), `engine` (future-AI seam), `backend` (opencv/torch —
+  deployment choice, not a bake-off axis), plus `segmentation`. The former
+  bake-off axes (`normalizer`/`representation`/`grid_scoring`) are deleted with
+  their losers. Seg overrides go **only** through flat `seg_` keys; unknown keys
+  raise. Seg modes: `bg_distance`/`hsv`/`rembg` (no "auto" — it would imply a
   selector that doesn't exist); `hsv` without ranges raises (never degrades to
   Otsu); `hsv_ranges` are immutable nested tuples.
-- **`PieceNorm`**: `deskew_deg` (signed; level via `rotate_expand(piece,
+- **`PieceNorm`** (from `normalize_piece(mask)` — the mask is the only input the
+  geometry needs): `deskew_deg` (signed; level via `rotate_expand(piece,
   -deskew)`), `core_side_px` (registration-free; → scale via
   `geometry.core_side_to_scale`), `tabs_x/tabs_y`, `core_corners` (TL,TR,BR,BL),
   `side_profiles` `[top,right,bottom,left]`, `confidence` (diagnostics only,
   **never** a fallback switch). A tab = outward protrusion; holes/flats count 0 —
   matches the frozen ground truth (hence `piece_1` = (0,0)).
-- **`PreparedTemplate{rgb, grid}`** (+ derived `.shape`): all template-side work
-  (border-crop → cardinal rotation → grid registration) resolved **once** by
+- **`PreparedTemplate{rgb, grid}`** (+ derived `.shape`; identity semantics +
+  weakref support — see engine cache): all template-side work (border-crop →
+  cardinal rotation → grid registration) resolved **once** by
   `pipeline.prepare_template(template_bgr, cfg, *, rotation=0)`; representation-
   independent (the engine builds its field from `rgb`). `template_rotation` is a
   boundary arg, not config: singles prepare at 0, multipiece at the registry
@@ -107,10 +112,12 @@ tests/               # test_contracts.py (live pins), test_functional.py (gate, 
   MatchPayload`; path shell `find_piece_in_template(piece_path, template_path, *,
   template_rotation=0, matcher_config=None)`; `build_matcher_config(overrides)`;
   `render_primary_views(payload, idx)` (Wave 3).
-- **`MatchEngine`**: constructed with the `PreparedTemplate` (`get_engine(cfg,
-  prepared)`); builds the template field once; `search(piece_rgb, piece_mask,
-  norm, cfg)` takes piece-side inputs only. A future `AIEngine` implements the
-  same protocol.
+- **`MatchEngine`**: constructed with the `PreparedTemplate`; `get_engine(cfg,
+  prepared)` memoizes one engine per (template, cfg) in a weak-keyed cache (the
+  engine deliberately holds `grid` + `field`, never the template itself, so
+  entries die with their template), killing the per-piece template-field rebuild
+  in multipiece. `search(piece_rgb, piece_mask, norm, cfg)` takes piece-side
+  inputs only. A future `AIEngine` implements the same protocol.
 - **Strictness**: unknown template id raises (`TemplateRegistry.get`); a
   missing/unknown `default_template` in templates.json raises; no silent
   substitutions anywhere.
@@ -153,26 +160,26 @@ understanding of why, and (iii) a validated **intrinsic** per-piece selector. Th
 bake-off is a *dev-time* selector (the harness picks what ships; losers are
 deleted) — that is method selection, not a shipped oracle.
 
-## The bake-off (Wave 2 — ships ONE combo, deletes the rest)
+## The bake-off (Wave 2 — RESOLVED; one combo shipped, losers deleted)
 
-Axes (all selectable via `MatcherConfig` / `eval.harness --override`):
+The shipped combo: **`turning_angle` front-end × crisp-`binary` representation ×
+`soft` grid prior (weight 0.06) × external-contour multipiece separation ×
+OpenCV backend** (Torch kept as the parity-checked optional GPU speed path).
 
-- **A `normalizer`**: Z `turning_angle` (front-runner) vs R `harris_rect`.
-- **B `representation`**: B0 `binary` (reproduce first — anchors the gate) vs B1
-  `gray_ccoeff` vs B2 `edge` (targets the low-scoring grass set).
-- **C search** (not an axis): single-pass position × 4 cardinals × tight
-  scale/tilt refine around the front-end's deterministic estimates;
-  coarse-to-fine internal.
-- **D `grid_scoring`**: `cells` (sample only the 1008 cell centres) /
-  `cell_window` (±tolerance argmax per cell) / `soft` (harness-tuned prior — the
-  weight field is added only if D3 wins) / `none` (pure argmax, snap to cell).
-  Stress all four against simulated registration/centre jitter, not just clean
-  cases.
+Measured verdicts (2026-06-11/12; full-gate = singles exact + multipiece
+set-match + tab floor; jitter = `--jitter PX` template shift):
 
-Protocol: (1) reproduce B0 + front-end + simple grid scorer, confirm the gate;
-(2) sweep A×B×D on correctness + tab accuracy + margin + runtime +
-jitter-resilience (`--json` per combo); (3) adopt the single best combo, delete the
-losers. Torch backend is parity-checked (identical rankings, speed only).
+| Axis | Winner | Losers (deleted) — why |
+|---|---|---|
+| A normalizer | `turning_angle` (45/45 real-piece tabs) | `harris_rect`: 9/45 — Harris on a binary mask fires on tab/hole shoulders as readily as core corners. |
+| B representation | crisp `binary` (20/20 singles; 24/25 + 25/28 multi) | `gray_ccoeff`: 19/20 singles (piece_2, margin .0009) though *stronger on multipiece* (25/25 + 27/28 — first re-measure candidate if multipiece robustness ever outranks singles exactness); `edge`: 6/20. |
+| D grid scoring | `soft` (20/20 clean, 20/20 @2px, 20/20 @4px at weight .06) | `cells`: 4/20 (samples off-peak); `cell_window`: 19/20 singles AND fails both multipiece grids (21/25, 23/28 < 24) + strictly worse under jitter; `none`: 19/20 (piece_3 ties without the prior). |
+| sep. method | `contours` (25/25 + 28/28 regions) | `watershed`: 17/28 regions on the crowded grid (distance peaks merge neighbours — a detection ceiling below the 24 minimum). |
+| soft weight | **0.06** | swept {0, .015, .03, .06, .12}: 0/.015 fail piece_3; .03 (the legacy value) passes clean but drops piece_3 at 4px jitter; .12 overweights (drags toward shifted centres, fails grass_piece_3 @4px). 0.06 alone passes everything with the widest worst-case margin. |
+| grass seg | keep `hsv` registry override | forced `bg_distance` on grass: tabs still 45/45 but grass_piece_4 mis-places (19/20, margin .0015) — the hsv mask is better *matching* imagery on the glare-washed piece. Now measured, not grandfathered. |
+
+Search (axis C, not config): single-pass position × 4 cardinals × ±2° tilt
+refine × coarse-to-fine scale refine around the front-end estimate.
 
 ## Conventions
 
@@ -197,14 +204,11 @@ losers. Torch backend is parity-checked (identical rankings, speed only).
 - **1 — Modules A–E: DONE.** segmentation, geometry, viz, multipiece, normalize
   (both methods), all unit-tested on synthetic fixtures; `knobs`→`tabs` rename.
 - **1.5 — Spirit review + bake-off prep: DONE** (see Progress).
-- **2 — Bake-off (IN PROGRESS, ~80%):** front-end fixed (tabs 45/45) and the
-  **full correctness gate passes** under B0-crisp + `soft`: singles 20/20
-  exact, many_pieces 24/25 set-match + tabs 25/25, difficult_multipiece 25/28
-  (mins 24/24/12). `cell_window` trails at 19/20 singles. Coarse-to-fine scale
-  + tilt refine were the unlocking pieces. Only the (documented-unsound)
-  absolute-score anchor still flags. Remaining: jitter stress + B1 full-gate
-  comparison, contours-vs-watershed, adopt-one-combo + delete losers, anchor
-  re-freeze decision, review subagents. See Progress → Wave 2 for the handover.
+- **2 — Bake-off: DONE.** Front-end fixed (tabs 45/45), full correctness gate
+  green, every axis measured (incl. jitter stress, soft-weight sweep,
+  contours-vs-watershed, grass seg-mode check), ONE combo adopted and all
+  losers deleted, engine cache added, baseline re-frozen under the adopted
+  combo, functional tests fully live. See "The bake-off" table + Progress.
 - **3 — App & CLI:** `app/` (typed state kills the 127-tuple; ad banners in
   `views.py`), `cli/export_grid.py`, rewrite pyproject/docs/Dockerfile
   (vismatch dropped; rembg/torch optional extras, import-safe on HF CPU).
@@ -215,36 +219,28 @@ losers. Torch backend is parity-checked (identical rankings, speed only).
 ## Verification
 
 - `python -m eval.harness` — full gate (singles exact, multipiece set-match + tab
-  floor, B0 anchor under binary); `--singles` fast subset; `--override key=value`
-  (repeatable) + `--json` for bake-off sweeps; `--tabs-only` for
-  segment→normalize tab accuracy of **both** normalizers on real pieces (no
-  matching pipeline needed).
-- `pytest` — contract pins live throughout; functional gate xfail-until-Wave-2.
+  floor, baseline anchor); `--singles` fast subset; `--override key=value`
+  (repeatable) + `--json` for sweeps; `--jitter PX` registration stress;
+  `--tabs-only` for segment→normalize tab accuracy on real pieces (no matching
+  pipeline needed); `--freeze-baseline` to re-anchor after an accepted change.
+- `pytest` — contract pins + the live functional gate (`-m e2e` subset).
 - `ruff format && ruff check`.
 - App smoke (Wave 3+): `python -m wcmbot.app.main`, Playwright upload test.
 
 ## Open risks
 
-- **Singles margins are thin on the ex-hard cases** (piece_2/piece_3 ~0.01,
-  grass_piece_4 ~0.004 — it fails under `cell_window` 19/20 but passes under
-  `soft` 20/20; its right-side tab is physically real but glare-washed, so its
-  pattern carries garbage print). The **jitter stress must gate the final
-  combo choice**, not just clean-case correctness.
-- **The B0 absolute-score anchor is measurably unsound** (see Progress → Wave 2
-  discoveries): the legacy "binary" was two different imageries (blurred for
-  sample / crisp+rethreshold for grass via per-template overrides), and the
-  legacy needed its low-score fallback to place several grass singles at all.
-  The harness now anchors raw-vs-raw (`score_raw`), but crisp-B0 magnitudes are
-  systematically ~0.05–0.1 below blurred-legacy sample baselines while being
-  *more* correct. Decision pending (user sign-off): re-freeze a new baseline
-  under the adopted combo at gate-green; keep the legacy CSV as history.
-- A combo could pass singles yet drop a multipiece edge case below 24 — the
-  full-gate runs per leading combo are still outstanding.
-- Multipiece runtime with the engine rebuilt per `find_piece` call (template
-  field re-binarized 25–28× per grid) is wasteful; cache one engine per
-  (template, cfg) when wiring the bake-off runs. Tilt + fine pass multiplied
-  per-piece runtime ~6× (~2–4 s/piece) — fine for accuracy-first, but report it.
-- rembg/torch extras must import-degrade gracefully (HF CPU).
+- **Singles margins remain thin on the hard cases** even under the adopted
+  combo (piece_3 worst at ~0.011 clean / ~0.009 @4px jitter; its all-tab maze
+  print is self-similar). They pass with the measured-best weight, but any
+  future algorithm change must watch these margins, not just pass/fail.
+- **Multipiece set-match sits near its floor** (24/25 and 25/28 vs minimum 24)
+  — the binary representation's weak spot (gray_ccoeff measured 25/25 + 27/28
+  but loses a single; see the bake-off table). No headroom for regressions on
+  the difficult grid.
+- Per-piece runtime is ~2–4 s (tilt + fine scale pass ≈ 6× a single sweep) —
+  accepted for accuracy-first; a multipiece grid runs ~90–110 s. Report in the
+  app UX (Wave 3), don't silently spin.
+- rembg/torch extras must import-degrade gracefully (HF CPU) — Wave 3 packaging.
 - Multipiece `expected_tabs` are keyed by 1-based region index; the gate and
   `--tabs-only` use the same (cosmetic) ordering — if region ordering ever
   changes, those keys must be re-verified against the frozen crops.
@@ -286,11 +282,11 @@ ground-up/no-backward-compat spirit, then fixes:
 - Housekeeping: `.python-version` pinned to 3.12 (uv otherwise grabs 3.14, which
   has no onnxruntime wheel).
 
-**Wave 2 — IN PROGRESS (~70%); paused for user sign-off / agent handover.**
+**Wave 2 — DONE (bake-off resolved; adopted combo shipped, losers deleted).**
 
-*Step 1 — front-end fixed (committed): `--tabs-only` went 13/45 → **45/45***
-(Z: singles 20/20, many_pieces 25/25; R trails at 11/45 → axis A is effectively
-decided for `turning_angle`):
+*Step 1 — front-end fixed: `--tabs-only` went 13/45 → **45/45***
+(Z: singles 20/20, many_pieces 25/25; R trails → axis A decided for
+`turning_angle`):
 
 - Segmentation: `threshold` (Otsu-on-gray) replaced by **`bg_distance`** — a
   quadratic Lab trend surface fitted to the border band (absorbs lighting
@@ -325,22 +321,19 @@ so the now-live functional tests run the leading combo:
 - `search.py` (`ClassicalEngine`): 4 cardinals × tilt refine (±2°, step 2) ×
   **coarse-to-fine scale** (6 coarse steps over `scale_window`, then the top 6
   (rot,tilt,scale) combos re-run at ±2.5%/5 fine steps — crisp correlation is
-  ~1%-scale-sensitive, measured). D-axes implemented: D1 `cells` (dead: samples
-  off-peak, 4/20), D2 `cell_window` (max-filter ± cell/4 window **+ residual
-  penalty** — measured: true placements land 4–10 px from their cell centre,
-  junk texture matches ~23 px off-grid; user-spotted discriminator), D3 `soft`
-  (legacy-shaped +0.03·proximity), D4 `none`. `pipeline.find_piece`: segment →
-  normalize → deskew-level (corners carried through the exact affine) → crop →
-  engine. Unit tests in `tests/test_matching.py`.
-- Harness: anchor now compares **raw-vs-raw** (`score_raw` column; the legacy
-  `score` folds in its grid bonus); new `--jitter PX` flag shifts the template
-  before registration (the D-axis stress).
+  ~1%-scale-sensitive, measured). All four D-axis scorers were implemented and
+  measured; `soft` won (see the bake-off table) and the rest were deleted.
+  `pipeline.find_piece`: segment → normalize → deskew-level (corners carried
+  through the exact affine) → crop → engine. Unit tests in
+  `tests/test_matching.py`.
+- Harness: `--jitter PX` registration stress; `--freeze-baseline` (refuses
+  unless all singles pass).
 - Config: `scale_window` default (0.92, 1.12) — pieces are die-cut up to ~10%
   larger than their printed cell (measured); `tilt_range_deg`/`tilt_step_deg`
   reinstated — tilt covers **print-to-cut rotation tolerance** (~±2°), which
   contour deskew cannot observe by definition (measured on piece_3).
 
-*Discoveries that reshape the bake-off (the struggles — read before resuming):*
+*Discoveries (the struggles — read before re-litigating anything):*
 
 1. **The legacy "binary" was two imageries.** The pre-rebuild grass
    `matcher_overrides` carried `binarize_blur_ksz: null, match_blur_ksz: null,
@@ -350,18 +343,22 @@ so the now-live functional tests run the leading combo:
    blur experiments (B0′) measurably regress grass.
 2. **The legacy could not place several grass singles without its low-score
    fallback** (verified by running `old/` directly, fallback disabled): the
-   frozen grass baselines partially encode fallback-path outputs. The absolute
-   anchor is therefore informational until re-frozen under the adopted combo.
+   frozen grass baselines partially encoded fallback-path outputs — which is
+   why `baseline.csv` was **re-frozen** under the adopted combo at gate-green
+   (the legacy CSV survives as `baseline_legacy.csv`, history only).
 3. piece_2/piece_3 (all-tab, self-similar maze print) were the hard pair across
-   every representation: fixed by fine-scale refinement + the residual penalty.
-   B1 `gray_ccoeff` performs ≈ B0-crisp (18/20 before the fine pass landed);
-   B2 `edge` is weak (6/20). High-pass field, colour CCORR, 2× field, masked
-   matchTemplate, and core-only masks were all measured and did NOT help —
-   don't re-litigate without new evidence (probe scripts in `tmp/wave2_diag/`).
+   every representation: fixed by fine-scale refinement + the soft grid prior.
+   High-pass field, colour CCORR, 2× field, masked matchTemplate, and
+   core-only masks were all measured and did NOT help — don't re-litigate
+   without new evidence (probe scripts in `tmp/wave2_diag/`).
 
-*Remaining for Wave 2 (in order):* full-gate (multipiece) runs for
-B0-crisp/B1 × soft/cell_window; `--jitter 2/4` stress; contours-vs-watershed
-measurement; adopt ONE combo and delete losers (incl. `harris_rect`, losing
-representations/scorers, axis enums collapse); engine cache per
-(template, cfg) for multipiece; baseline re-freeze decision (user); turn
-`tests/test_functional.py` xfails live; review subagents; report.
+*Step 3 — bake-off resolved (2026-06-12):* all sweep results in the bake-off
+table above. The adopted combo is the **only** one passing the full hard gate
+(B1 wins multipiece but loses a single; everything else loses outright). The
+soft weight was re-derived by sweep (0.06, not the legacy 0.03 — it alone
+holds 20/20 under 4px registration jitter). Loser code deleted across
+`normalize`/`representation`/`search`/`multipiece`/config enums/harness/tests;
+`normalize_piece(mask)` replaced the normalizer protocol+selector;
+`get_engine` memoizes per (template, cfg) (weak-keyed; the engine holds
+grid+field, never the template, to keep entries collectable); functional
+tests' xfail scaffolding removed; baseline re-frozen via `--freeze-baseline`.

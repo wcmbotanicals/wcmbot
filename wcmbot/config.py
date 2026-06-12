@@ -1,17 +1,22 @@
 """Slimmed matcher configuration.
 
-This is the **Wave-0 config contract**. It deliberately drops the legacy soup
-(``coarse_*``, ``resize_rethreshold``, ``template_cluster*``, ``mask_shape_refine``,
-all ``ai_*`` / ``low_score_*``, ``preserve_edges_coarse``, env-var plumbing).
-Coarse-to-fine is an internal search detail, not config.
+This drops the legacy soup (``coarse_*``, ``resize_rethreshold``,
+``template_cluster*``, ``mask_shape_refine``, all ``ai_*`` / ``low_score_*``,
+``preserve_edges_coarse``, env-var plumbing). Coarse-to-fine is an internal
+search detail, not config.
 
-No grandfathered constants ship: defaults here are *starting references* for the
-Wave-2 bake-off (``scale_window``, ``tilt_*``…). The harness re-derives or
-chooses the final values; nothing is sacred except the ground-truth positions.
+The Wave-2 bake-off is **resolved**: the harness measured the axes and ONE
+combo ships (losing code deleted, per the no-fallbacks directive) —
+**turning-angle normalizer × crisp-binary representation × soft grid prior ×
+external-contour multipiece separation**. The former ``normalizer`` /
+``representation`` / ``grid_scoring`` config axes are gone with their losers;
+``backend`` remains (a deployment choice — OpenCV is the CPU reference, Torch
+the optional GPU accelerator with parity-checked rankings), as does ``engine``
+(the future-AI seam).
 
-The bake-off axes (``normalizer``, ``representation``, ``grid_scoring``,
-``backend``) are *dev-time selectors*: the Wave-2 harness sweeps them, ONE value
-per axis ships, and the losing values (and their code) are deleted.
+No grandfathered constants ship: every default here was re-derived or
+harness-chosen in Wave 2 (``scale_window``, ``tilt_*``, ``grid_weight``…).
+Nothing is sacred except the ground-truth positions.
 
 ``crop_x``/``crop_y`` are a **symmetric template-border crop** (px per side): the
 grass template carries a thin non-puzzle frame, so ``imaging.crop_border`` strips
@@ -41,9 +46,6 @@ ROWS = 28
 # distance-to-border-background-colour map instead (Wave-2 front-end fix).
 SegMode = Literal["bg_distance", "hsv", "rembg"]
 EngineName = Literal["classical", "ai"]  # "ai" is the future feature-match engine
-NormalizerName = Literal["turning_angle", "harris_rect"]  # bake-off axis (Z vs R)
-RepresentationName = Literal["binary", "gray_ccoeff", "edge"]
-GridScoringName = Literal["cells", "cell_window", "soft", "none"]  # axis D1-D4
 BackendName = Literal["opencv", "torch"]
 
 # An HSV range pair: (lower, upper) bounds, each (H, S, V).
@@ -87,14 +89,15 @@ class MatcherConfig:
     tilt_range_deg: float = 2.0
     tilt_step_deg: float = 2.0
     top_match_count: int = 5
-    # --- bake-off axes (dev-time selectors; one winner ships, losers deleted) ---
-    engine: EngineName = "classical"  # MatchEngine registry key
-    normalizer: NormalizerName = "turning_angle"  # axis A: Z (front-runner) vs R
-    representation: RepresentationName = "binary"  # axis B (B0/B1/B2)
-    grid_scoring: GridScoringName = "soft"  # axis D (D1-D4). Default = the
-    # current measured leader (20/20 singles; `cells` measures 4/20 — it
-    # samples off-peak). The bake-off finalizes this and deletes the losers.
-    backend: BackendName = "opencv"
+    # Weight of the soft cell-centre proximity prior added to the raw
+    # correlation (the adopted soft prior). Harness-derived, not grandfathered:
+    # swept {0, 0.015, 0.03, 0.06, 0.12} — 0/0.015 fail piece_3 (its all-tab
+    # maze print ties without the prior), 0.12 overweights (drags matches to
+    # jitter-shifted cell centres, fails grass_piece_3 at 4px jitter); 0.06
+    # alone passes clean + 2px + 4px jitter with the widest worst-case margin.
+    grid_weight: float = 0.06
+    engine: EngineName = "classical"  # MatchEngine registry key ("ai" = future seam)
+    backend: BackendName = "opencv"  # CPU reference; "torch" = optional GPU speed
     torch_device: str | None = None
     segmentation: SegmentationConfig = field(default_factory=SegmentationConfig)
 

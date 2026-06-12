@@ -1,4 +1,4 @@
-"""Unified single-pass search + grid scoring (bake-off axes C internals + D).
+"""Unified single-pass search + soft grid scoring.
 
 With the front-end supplying deskew/scale/tabs deterministically, the search
 is small and single-pass: position × 4 cardinals × a small ± tilt refine ×
@@ -8,16 +8,19 @@ sits rotated up to ~2° relative to the die-cut outline on real pieces),
 which contour-based deskew cannot observe by definition. **No recovery
 pass** (no-fallbacks directive).
 
-Grid scoring is bake-off axis D (no grandfathered ``0.03`` — the soft
-prior's weight below is a dev-time reference that ships only if D3 wins):
+Grid scoring is the **soft prior** (bake-off axis D winner): full-map
+candidates, score = correlation + ``cfg.grid_weight`` × centre-proximity,
+snapped to the cell the piece core lands in. Wave-2 verdicts on the deleted
+alternatives (measured — do not re-litigate without new evidence):
 
-  - D1 ``cells``       — grid as search space: sample the correlation only at
-    positions that put the piece *core centre* on a cell centre.
-  - D2 ``cell_window``  — per-cell argmax within a ±tolerance window around
-    the cell-centred position (tolerates registration/centre jitter).
-  - D3 ``soft``        — full-map candidates, score = correlation +
-    weight × centre-proximity (the legacy shape).
-  - D4 ``none``        — pure correlation argmax; snap to the nearest cell.
+  - D1 ``cells`` (sample only cell-centred positions): 4/20 singles — the
+    true peak sits a few px off the registered centre, so exact sampling
+    misses it.
+  - D2 ``cell_window`` (per-cell windowed argmax + residual penalty): 19/20
+    singles and **fails both multipiece grids** (21/25, 23/28 vs minima 24);
+    strictly worse than soft under 2/4 px registration jitter too.
+  - D4 ``none`` (pure argmax): 19/20 — piece_2/piece_3's self-similar maze
+    print ties without the grid prior.
 
 The piece *core centre* (mean of the normalizer's core corners) is the
 anchor for all grid logic: ``row``/``col`` always describe the cell the core
@@ -36,7 +39,7 @@ from ..imaging import resize, rotate_expand_matrix, rotate_quadrant, transform_p
 from ..normalize import PieceNorm
 from ..payload import Match, PreparedTemplate
 from .backend import CorrelationBackend
-from .representation import Representation
+from .representation import BinaryRepresentation
 
 # --- search internals (axis C is not a config axis; these are not knobs) --- #
 # Coarse-to-fine in scale: crisp correlation is sensitive to ~1% scale error
@@ -49,19 +52,6 @@ _FINE_SPAN = 0.025  # ± fraction around the coarse best scale
 _FINE_STEPS = 5
 _REFINE_COMBOS = 6  # distinct (rot, tilt, scale) combos taken to the fine pass
 _MIN_PATTERN_PX = 8  # degenerate-scale guard
-# D2: half-window around each cell-centred position, as a fraction of the
-# smaller cell side. Big enough to absorb registration jitter, small enough
-# that a neighbouring cell's content cannot capture the argmax.
-_CELL_WINDOW_FRAC = 0.25
-# D2: weight of the in-window residual penalty. Measured (Wave 2): a true
-# placement's core lands 4-10 px from its cell centre, while junk matches on
-# self-similar texture land anywhere (the full-map winners sat ~23 px
-# off-grid, half a cell). The window excludes far junk; this penalty ranks
-# the near-junk that remains by its grid alignment.
-_CELL_RESIDUAL_WEIGHT = 0.05
-# D3 soft-prior weight — dev-time reference for the bake-off only (legacy
-# value); promoted to a tuned MatcherConfig field only if D3 wins.
-_SOFT_GRID_WEIGHT = 0.03
 # Per-combo candidate count fed to the global top list (before dedup).
 _COMBO_CANDIDATES = 12
 # Duplicate suppression: candidates whose core centres are closer than
@@ -128,13 +118,16 @@ class ClassicalEngine:
 
     def __init__(
         self,
-        representation: Representation,
+        representation: BinaryRepresentation,
         backend: CorrelationBackend,
         template: PreparedTemplate,
     ) -> None:
         self.representation = representation
         self.backend = backend
-        self.template = template
+        # Keep only what search needs (grid + field), NOT the template itself:
+        # get_engine memoizes engines in a weak-keyed cache per template, and a
+        # value->key strong reference would pin every entry forever.
+        self.grid = template.grid
         self.field = representation.template_field(template.rgb)
 
     def piece_pattern(
@@ -152,7 +145,7 @@ class ClassicalEngine:
         cfg: MatcherConfig,
     ) -> list[Match]:
         pattern0, mask0 = self.piece_pattern(piece_rgb, piece_mask)
-        grid = self.template.grid
+        grid = self.grid
         fh, fw = self.field.shape[:2]
 
         scale0 = core_side_to_scale(norm.core_side_px, grid)
@@ -185,7 +178,7 @@ class ClassicalEngine:
                 finalized = self.representation.finalize(pat_s, mask_s)
                 res = self.backend.match(self.field, finalized)
                 core_off = (core_t[0] * ws / pw, core_t[1] * hs / ph)
-                matches = _score_positions(
+                matches = _score_soft(
                     res, core_off, (ws, hs), int(rot), float(scale), grid, cfg
                 )
                 out.extend((m, float(tilt)) for m in matches)
@@ -218,7 +211,7 @@ class ClassicalEngine:
 
 
 # --------------------------------------------------------------------------- #
-# grid scoring (bake-off axis D)
+# grid scoring (soft cell-centre prior — the bake-off axis D winner)
 # --------------------------------------------------------------------------- #
 def _make_match(
     score: float,
@@ -245,7 +238,7 @@ def _make_match(
     )
 
 
-def _score_positions(
+def _score_soft(
     res: np.ndarray,
     core_off: tuple[float, float],
     size_wh: tuple[int, int],
@@ -254,82 +247,9 @@ def _score_positions(
     grid: GridRegistration,
     cfg: MatcherConfig,
 ) -> list[Match]:
-    """Top candidates for one (rotation, scale) combo per the D axis."""
-    if cfg.grid_scoring in ("cells", "cell_window"):
-        return _score_cells(res, core_off, size_wh, rot, scale, grid, cfg)
-    return _score_argmax(res, core_off, size_wh, rot, scale, grid, cfg)
-
-
-def _cell_positions(
-    res: np.ndarray, core_off: tuple[float, float], grid: GridRegistration
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(valid_cell_indices, x0s, y0s): the pattern positions that put the
-    piece core centre on each cell centre, restricted to in-range cells."""
-    centers = grid.cell_centers()  # row-major (rows*cols, 2) of (x, y)
-    x0s = np.rint(centers[:, 0] - core_off[0]).astype(int)
-    y0s = np.rint(centers[:, 1] - core_off[1]).astype(int)
-    rh, rw = res.shape[:2]
-    valid = (x0s >= 0) & (x0s < rw) & (y0s >= 0) & (y0s < rh)
-    return np.flatnonzero(valid), x0s, y0s
-
-
-def _score_cells(
-    res: np.ndarray,
-    core_off: tuple[float, float],
-    size_wh: tuple[int, int],
-    rot: int,
-    scale: float,
-    grid: GridRegistration,
-    cfg: MatcherConfig,
-) -> list[Match]:
-    """D1 (exact cell centres) and D2 (±window argmax per cell)."""
-    idx, x0s, y0s = _cell_positions(res, core_off, grid)
-    if idx.size == 0:
-        return []
-
-    if cfg.grid_scoring == "cell_window":
-        tol = max(2, int(_CELL_WINDOW_FRAC * min(grid.cell_w, grid.cell_h)))
-        kernel = np.ones((2 * tol + 1, 2 * tol + 1), np.uint8)
-        res_max = cv2.dilate(res, kernel)  # max filter
-        scores = res_max[y0s[idx], x0s[idx]]
-    else:
-        tol = 0
-        scores = res[y0s[idx], x0s[idx]]
-
-    order = idx[np.argsort(scores)[::-1][:_COMBO_CANDIDATES]]
-    out: list[Match] = []
-    for cell in order:
-        row, col = cell // grid.cols + 1, cell % grid.cols + 1
-        x0, y0 = int(x0s[cell]), int(y0s[cell])
-        if tol:
-            # localize the argmax inside this cell's window (top picks only)
-            # and penalize its distance from the cell-centred position — junk
-            # texture matches sit off-grid, true placements on it (measured:
-            # true ≈ 4-10 px residual, junk ≈ half a cell).
-            ys0, ys1 = max(0, y0 - tol), min(res.shape[0], y0 + tol + 1)
-            xs0, xs1 = max(0, x0 - tol), min(res.shape[1], x0 + tol + 1)
-            window = res[ys0:ys1, xs0:xs1]
-            dy, dx = np.unravel_index(int(np.argmax(window)), window.shape)
-            px, py = xs0 + int(dx), ys0 + int(dy)
-            resid = float(np.hypot(px - x0, py - y0))
-            score = float(window[dy, dx]) - _CELL_RESIDUAL_WEIGHT * (resid / tol)
-            x0, y0 = px, py
-        else:
-            score = float(res[y0, x0])
-        out.append(_make_match(score, x0, y0, size_wh, core_off, rot, scale, row, col))
-    return out
-
-
-def _score_argmax(
-    res: np.ndarray,
-    core_off: tuple[float, float],
-    size_wh: tuple[int, int],
-    rot: int,
-    scale: float,
-    grid: GridRegistration,
-    cfg: MatcherConfig,
-) -> list[Match]:
-    """D3 (soft centre prior) and D4 (pure argmax, snap to cell)."""
+    """Top candidates for one (rotation, scale) combo: full-map peaks scored
+    as correlation + ``cfg.grid_weight`` × cell-centre proximity, snapped to
+    the cell the piece core lands in."""
     flat = res.ravel()
     k = min(flat.size, _COMBO_CANDIDATES)
     order = np.argpartition(flat, -k)[-k:]
@@ -339,9 +259,7 @@ def _score_argmax(
         y0, x0 = divmod(int(pos), res.shape[1])
         cx, cy = x0 + core_off[0], y0 + core_off[1]
         row, col = grid.px_to_cell(cx, cy)
-        score = float(flat[pos])
-        if cfg.grid_scoring == "soft":
-            score += _SOFT_GRID_WEIGHT * _grid_proximity(cx, cy, grid)
+        score = float(flat[pos]) + cfg.grid_weight * _grid_proximity(cx, cy, grid)
         out.append(_make_match(score, x0, y0, size_wh, core_off, rot, scale, row, col))
     return out
 

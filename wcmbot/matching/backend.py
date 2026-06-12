@@ -6,11 +6,12 @@ return the score over every position. OpenCV is the reference (HF Spaces CPU
 is the deployment floor). Torch is an optional GPU accelerator that is
 parity-checked against OpenCV in Wave 2 (identical rankings, speed only).
 
-The masking semantics are deliberately the legacy ones: the pattern is
-*zeroed* outside the mask before TM_CCORR_NORMED (so the pattern's norm only
-counts mask pixels, while the field's norm covers the full window). This is
-what the frozen ``baseline.csv`` scores mean — switching to mask-aware
-normalization would change every magnitude and break the B0 anchor.
+The masking semantics: the pattern is *zeroed* outside the mask before
+TM_CCORR_NORMED (so the pattern's norm only counts mask pixels, while the
+field's norm covers the full window). The frozen ``baseline.csv`` anchor
+scores assume these semantics — switching to mask-aware normalization (a
+measured Wave-2 dead end anyway) would change every magnitude and require a
+deliberate ``--freeze-baseline`` re-anchor.
 """
 
 from __future__ import annotations

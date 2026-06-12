@@ -6,28 +6,32 @@ Runs every frozen ground-truth case against the **new** public API and reports:
   * tab-inference accuracy: per-piece on the singles, and on the tab-checked
     multipiece grid where the floor (``minimum_tab_correct``) is part of the
     hard gate
-  * top1-top2 confidence margin (representation-invariant); absolute score vs
-    ``baseline.csv`` only as a B0 reproduction anchor (see _report_singles)
+  * top1-top2 confidence margin; absolute score vs the frozen ``baseline.csv``
+    anchor (see _report_singles)
   * runtime
 
-The baseline was generated from the legacy matcher *before* migration (the plan
-assumed ``tmp/matching_score_table.csv`` existed; it did not, so we froze it
-here). Ground-truth positions are sacred and must never be altered;
-``minimum_*`` values are gate *thresholds*, not ground truth.
+``baseline.csv`` is frozen from a gate-green run of the **adopted Wave-2
+combo** (regenerate deliberately via ``--freeze-baseline`` after an accepted
+algorithm change — it refuses unless every single passes). The original
+legacy-matcher scores live on as ``baseline_legacy.csv`` (history only, not
+loaded: the legacy "binary" mixed two imageries and several grass values came
+from its low-score fallback path, so its magnitudes anchor nothing). Ground-
+truth positions are sacred and must never be altered; ``minimum_*`` values are
+gate *thresholds*, not ground truth.
 
-The runners are **sweepable** (the Wave-2 bake-off channel): every runner takes
-an ``overrides`` dict layered onto each template's registry config via
-``templates.config_for_spec`` — e.g. ``{"normalizer": "harris_rect",
-"representation": "edge", "grid_scoring": "cells"}`` — and returns dataclass
-results a driver script can aggregate (``--json`` emits them directly).
+The runners are **sweepable**: every runner takes an ``overrides`` dict
+layered onto each template's registry config via ``templates.config_for_spec``
+— e.g. ``{"grid_weight": 0.03, "seg_mode": "bg_distance"}`` — and returns
+dataclass results a driver script can aggregate (``--json`` emits them
+directly). This is how the Wave-2 bake-off picked the shipped combo; the
+losing axes' code is deleted, so the former axis keys no longer exist.
 
 Usage:
     python -m eval.harness                              # full gate
     python -m eval.harness --singles                    # singles only (fast)
     python -m eval.harness --tabs-only                  # segment+normalize only:
                                                         # real-piece tab accuracy
-                                                        # for BOTH normalizers
-    python -m eval.harness --override representation=edge --json
+    python -m eval.harness --override grid_weight=0.03 --json
 """
 
 from __future__ import annotations
@@ -46,18 +50,14 @@ from pathlib import Path
 from wcmbot import MatcherConfig, PreparedTemplate, find_piece, prepare_template
 from wcmbot.imaging import load_bgr
 from wcmbot.multipiece import iter_multipiece_payloads, iter_region_crops
-from wcmbot.normalize import get_normalizer
+from wcmbot.normalize import normalize_piece
 from wcmbot.segmentation import get_segmenter
 from wcmbot.templates import config_for_spec, load_template_registry
 
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
 BASELINE_CSV = HERE / "baseline.csv"
-SCORE_EPSILON = (
-    0.01  # tolerance for the B0 reproduction anchor only (see _report_singles)
-)
-# Both normalizers, measured side by side in --tabs-only mode (bake-off axis A).
-NORMALIZER_METHODS = ("turning_angle", "harris_rect")
+SCORE_EPSILON = 0.01  # tolerance for the baseline anchor (see _report_singles)
 
 REGISTRY = load_template_registry()
 
@@ -95,20 +95,15 @@ def load_singles() -> list[SingleCase]:
 
 
 def load_baseline() -> dict[tuple[str, str], float]:
-    """Per-piece anchor values from the frozen baseline.
-
-    Anchors on ``score_raw`` (the legacy top-1 raw correlation), not
-    ``score``: the legacy ``score`` column folds in its ``+0.03 ×
-    grid-proximity`` bonus, which is the legacy D-axis choice, not
-    correlation quality. Raw-vs-raw is the only apples-to-apples
-    reproduction check across grid-scoring variants. The CSV itself stays
-    frozen — it carries both columns."""
+    """Per-piece anchor values: top-1 ``score`` of the adopted combo, frozen
+    at a gate-green run (``--freeze-baseline``). New-vs-frozen is like-for-
+    like by construction — same representation, same grid prior."""
     out: dict[tuple[str, str], float] = {}
     if not BASELINE_CSV.exists():
         return out
     with open(BASELINE_CSV, newline="") as f:
         for r in csv.DictReader(f):
-            out[(r["template_id"], r["piece"])] = float(r["score_raw"])
+            out[(r["template_id"], r["piece"])] = float(r["score"])
     return out
 
 
@@ -144,17 +139,16 @@ class SingleResult:
     status: str  # "ok" | "wrong" | "error"
     detail: str = ""
     tabs_ok: bool | None = None  # tab inference alone (subset of exactness)
-    score: float | None = None  # top-1 score (representation-specific!)
-    margin: float | None = None  # top1 - top2 (representation-INVARIANT confidence)
-    representation: str = ""  # which representation produced `score`
+    score: float | None = None  # top-1 score (anchored vs baseline.csv)
+    margin: float | None = None  # top1 - top2 confidence separation
     runtime_s: float = 0.0
 
 
 def _jitter_template(template_bgr, jitter_px: int):
     """Shift the template content by ``jitter_px`` in x and y (cropping the
     leading rows/cols) to simulate grid-registration error: every cell centre
-    moves relative to the truth. Used to stress the D-axis scorers — a robust
-    grid scorer must tolerate a few px of registration slack."""
+    moves relative to the truth. Used to stress the grid scoring — a robust
+    grid prior must tolerate a few px of registration slack."""
     if jitter_px <= 0:
         return template_bgr
     return template_bgr[jitter_px:, jitter_px:]
@@ -208,7 +202,6 @@ def run_singles(
                     tabs_ok,
                     float(top.score),
                     margin,
-                    cfg.representation,
                     dt,
                 )
             )
@@ -322,7 +315,6 @@ class TabResult:
     source: str  # "singles" or the multipiece grid filename
     template_id: str
     piece: str  # piece filename, or "region <idx>" for multipiece crops
-    method: str  # normalizer method (bake-off axis A)
     expected: tuple[int, int]
     got: tuple[int, int] | None = None
     ok: bool = False
@@ -332,9 +324,9 @@ class TabResult:
 
 def run_tabs_only(overrides: dict[str, object] | None = None) -> list[TabResult]:
     """Measure segment -> normalize tab accuracy on the real ground-truth pieces
-    for BOTH normalizer methods, without the (Wave-2) matching pipeline.
+    without the matching pipeline.
 
-    This isolates bake-off axis A on real photos: the 20 singles plus the
+    This isolates the front-end on real photos: the 20 singles plus the
     tab-checked multipiece crops (via ``iter_region_crops``, so the pad/crop
     math is the production one). Multipiece expected tabs are keyed by 1-based
     region index — the same keying the gate uses.
@@ -348,18 +340,16 @@ def run_tabs_only(overrides: dict[str, object] | None = None) -> list[TabResult]
         piece_bgr,
         expected: tuple[int, int],
     ) -> None:
-        for method in NORMALIZER_METHODS:
-            cfg = config_for(template_id, {**(overrides or {}), "normalizer": method})
-            res = TabResult(source, template_id, piece_label, method, expected)
-            try:
-                mask = get_segmenter(cfg).mask(piece_bgr, cfg)
-                norm = get_normalizer(cfg).normalize(piece_bgr, mask, cfg)
-                res.got = (norm.tabs_x, norm.tabs_y)
-                res.ok = res.got == expected
-                res.deskew_deg = norm.deskew_deg
-            except Exception as exc:  # noqa: BLE001 - harness reports, never crashes
-                res.detail = f"{type(exc).__name__}: {exc}"
-            results.append(res)
+        cfg = config_for(template_id, overrides)
+        res = TabResult(source, template_id, piece_label, expected)
+        try:
+            norm = normalize_piece(get_segmenter(cfg).mask(piece_bgr, cfg))
+            res.got = (norm.tabs_x, norm.tabs_y)
+            res.ok = res.got == expected
+            res.deskew_deg = norm.deskew_deg
+        except Exception as exc:  # noqa: BLE001 - harness reports, never crashes
+            res.detail = f"{type(exc).__name__}: {exc}"
+        results.append(res)
 
     for c in load_singles():
         piece_bgr = load_bgr(_piece_path(c.template_id, c.piece))
@@ -390,23 +380,18 @@ def _report_singles(
     """Report single-piece results.
 
     The HARD gate is correctness — exact (tabs, rot, row, col) — which is
-    semantics-free (ground-truth positions never change). Score handling is
-    representation-aware on purpose (the user's concern):
+    semantics-free (ground-truth positions never change). On top of it:
 
-      * ``baseline.csv`` holds the *legacy* top-1 score, which is specific to the
-        legacy binary representation + grid weighting. Comparing it against a
-        new representation's magnitude (B1 gray-CCOEFF, B2 edge) is apples to
-        oranges, so the absolute comparison is only a meaningful **B0 anchor**
-        (faithful-reproduction check) when the active representation is
-        ``binary``. For other representations it is reported for context only.
-      * The representation-INVARIANT confidence signal is the top1-top2
-        ``margin`` — reported for every run and used as the no-regression
-        proxy (a correct placement that wins by a healthy margin is robust
-        regardless of absolute scale).
+      * the absolute top-1 ``score`` is anchored against ``baseline.csv``
+        (frozen from a gate-green run of the adopted combo, so the comparison
+        is like-for-like); a drop beyond ``SCORE_EPSILON`` flags a silent
+        match-quality regression even when the placement stays correct;
+      * the top1-top2 ``margin`` is reported per piece as the confidence
+        signal (a correct placement that wins by a healthy margin is robust).
     """
     print("\n=== SINGLE PIECES (exact tabs+rot+row+col) ===")
     n_ok = n_err = n_tabs_ok = 0
-    b0_regressions: list[str] = []  # only meaningful under the binary anchor
+    anchor_regressions: list[str] = []
     for r in results:
         key = (r.case.template_id, r.case.piece)
         base = baseline.get(key)
@@ -414,16 +399,18 @@ def _report_singles(
         score_str = f"{r.score:.4f}" if r.score is not None else "  -  "
         base_str = f"{base:.4f}" if base is not None else "  -  "
         margin_str = f"{r.margin:.4f}" if r.margin is not None else "  -  "
-        is_b0 = r.representation == "binary"
         reg = ""
-        if r.status == "ok" and is_b0 and base is not None and r.score is not None:
-            if r.score < base - SCORE_EPSILON:
-                reg = f"  <-- B0 ANCHOR REGRESSION (base {base:.4f})"
-                b0_regressions.append(r.case.piece)
-        base_label = base_str if is_b0 else f"{base_str}(legacy/NA)"
+        if (
+            r.status == "ok"
+            and base is not None
+            and r.score is not None
+            and r.score < base - SCORE_EPSILON
+        ):
+            reg = f"  <-- ANCHOR REGRESSION (base {base:.4f})"
+            anchor_regressions.append(r.case.piece)
         print(
             f"  [{flag}] {r.case.template_id:13s} {r.case.piece:18s} "
-            f"score={score_str} margin={margin_str} base={base_label} {r.detail}{reg}"
+            f"score={score_str} margin={margin_str} base={base_str} {r.detail}{reg}"
         )
         if r.status == "ok":
             n_ok += 1
@@ -438,7 +425,7 @@ def _report_singles(
         "total": len(results),
         "errors": n_err,
         "tabs_ok": n_tabs_ok,
-        "b0_regressions": b0_regressions,
+        "anchor_regressions": anchor_regressions,
     }
 
 
@@ -470,30 +457,28 @@ def _report_multipiece(results: list[GridResult]) -> dict:
 
 def _report_tabs_only(results: list[TabResult]) -> dict:
     print("\n=== TABS ONLY (segment -> normalize, no matching) ===")
-    summary: dict[str, dict[str, list[int]]] = {}  # method -> source -> [ok, n]
+    summary: dict[str, list[int]] = {}  # source -> [ok, n]
     for r in results:
         flag = "PASS" if r.ok else ("ERR " if r.detail else "FAIL")
         got = f"({r.got[0]},{r.got[1]})" if r.got is not None else "  -  "
         deskew = f" deskew={r.deskew_deg:+.1f}°" if r.deskew_deg is not None else ""
         print(
-            f"  [{flag}] {r.method:13s} {r.source:20s} {r.piece:18s} "
+            f"  [{flag}] {r.source:20s} {r.piece:18s} "
             f"expected=({r.expected[0]},{r.expected[1]}) got={got}{deskew} {r.detail}"
         )
-        bucket = summary.setdefault(r.method, {}).setdefault(r.source, [0, 0])
+        bucket = summary.setdefault(r.source, [0, 0])
         bucket[0] += int(r.ok)
         bucket[1] += 1
-    print("\n  --- tab accuracy by method ---")
-    for method, sources in summary.items():
-        parts = [f"{src}: {ok}/{n}" for src, (ok, n) in sources.items()]
-        total_ok = sum(ok for ok, _ in sources.values())
-        total_n = sum(n for _, n in sources.values())
-        print(f"  {method:13s} {'  '.join(parts)}  TOTAL {total_ok}/{total_n}")
+    parts = [f"{src}: {ok}/{n}" for src, (ok, n) in summary.items()]
+    total_ok = sum(ok for ok, _ in summary.values())
+    total_n = sum(n for _, n in summary.values())
+    print(f"\n  --- tab accuracy: {'  '.join(parts)}  TOTAL {total_ok}/{total_n}")
     return summary
 
 
 def _parse_overrides(pairs: list[str]) -> dict[str, object]:
     """Parse repeated ``--override key=value`` flags; values are Python literals
-    where possible (``representation=edge`` and ``crop_x=5`` both work)."""
+    where possible (``grid_weight=0.03`` and ``seg_mode=bg_distance`` both work)."""
     out: dict[str, object] = {}
     for pair in pairs:
         key, sep, raw = pair.partition("=")
@@ -514,8 +499,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--tabs-only",
         action="store_true",
-        help="segment+normalize tab accuracy for both normalizers (no matching; "
-        "diagnostic, not the gate)",
+        help="segment+normalize tab accuracy (no matching; diagnostic, not the gate)",
+    )
+    ap.add_argument(
+        "--freeze-baseline",
+        action="store_true",
+        help="write eval/baseline.csv from this run's singles scores — refused "
+        "unless every single passes (anchor a new accepted combo deliberately)",
     )
     ap.add_argument(
         "--override",
@@ -523,7 +513,7 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         metavar="KEY=VALUE",
         help="matcher-config override layered onto every template's registry "
-        "config (repeatable) — the bake-off sweep channel",
+        "config (repeatable) — the sweep channel",
     )
     ap.add_argument(
         "--jitter",
@@ -531,7 +521,7 @@ def main(argv: list[str] | None = None) -> int:
         default=0,
         metavar="PX",
         help="shift the template by PX px before grid registration (singles "
-        "only) — the D-axis registration-jitter stress for the bake-off",
+        "only) — the registration-jitter robustness stress",
     )
     ap.add_argument(
         "--json", action="store_true", help="emit raw results as JSON (no report)"
@@ -565,40 +555,45 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if not baseline:
-        print("WARNING: no baseline.csv found — B0 anchor check disabled.")
+        print("WARNING: no baseline.csv found — anchor check disabled.")
     s = _report_singles(singles, baseline)
     m = {"all_pass": True, "errors": False}
     if not args.singles:
         m = _report_multipiece(multi)
 
     # Gate verdict. The hard gate is CORRECTNESS (semantics-free): all singles
-    # exact + multipiece set-match + the tab floor on tab-checked grids.
-    # Absolute-score regression is NOT part of the hard gate — it is only a B0
-    # reproduction anchor, enforced when the active representation is `binary`
-    # (see _report_singles). The durable confidence signal is the top1-top2
-    # margin, reported per piece.
+    # exact + multipiece set-match + the tab floor on tab-checked grids. The
+    # baseline anchor guards against silent match-quality drops on top; the
+    # top1-top2 margin is reported per piece as the confidence signal.
     gate_singles = s["ok"] == s["total"]
-    b0_anchor_ok = not s["b0_regressions"]
+    anchor_ok = not s["anchor_regressions"]
     gate_multi = m["all_pass"]
     print("\n=== GATE ===")
     if s["errors"] or m["errors"]:
-        print(
-            "  PIPELINE NOT YET IMPLEMENTED (NotImplementedError) — gate cannot pass."
-        )
-        print(
-            "  This is expected during Wave 0/1; the gate goes green once "
-            "Wave 2 wires the pipeline."
-        )
+        print("  ERRORS during evaluation — gate cannot pass (see ERR lines above).")
         return 2
-    passed = gate_singles and gate_multi and b0_anchor_ok
+    passed = gate_singles and gate_multi and anchor_ok
     singles_flag = "PASS" if gate_singles else "FAIL"
     print(f"  singles (exact): {singles_flag} ({s['ok']}/{s['total']})")
     print(f"  multipiece (set-match + tab floor): {'PASS' if gate_multi else 'FAIL'}")
-    if s["b0_regressions"]:
-        print(f"  B0 reproduction anchor: FAIL ({len(s['b0_regressions'])} regressed)")
+    if s["anchor_regressions"]:
+        print(f"  baseline anchor: FAIL ({len(s['anchor_regressions'])} regressed)")
     else:
-        print("  B0 reproduction anchor: PASS / N/A")
+        print("  baseline anchor: PASS")
     print(f"  OVERALL: {'PASS ✅' if passed else 'FAIL ❌'}")
+
+    if args.freeze_baseline:
+        if not gate_singles:
+            print("  --freeze-baseline REFUSED: not all singles passed.")
+            return 1
+        with open(BASELINE_CSV, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["template_id", "piece", "score"])
+            for r in singles:
+                writer.writerow([r.case.template_id, r.case.piece, f"{r.score:.6f}"])
+        print(f"  baseline frozen -> {BASELINE_CSV} ({len(singles)} rows)")
+        return 0
+
     return 0 if passed else 1
 
 

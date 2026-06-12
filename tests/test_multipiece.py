@@ -11,9 +11,7 @@ import numpy as np
 
 from wcmbot.config import build_matcher_config
 from wcmbot.multipiece import (
-    _min_area,
     _padded_region_crop,
-    _separate_watershed,
     find_multipiece_regions,
 )
 
@@ -58,16 +56,3 @@ def test_padded_region_crop_clips_at_border():
     crop = _padded_region_crop(img, (0, 0, 10, 10))  # bbox hugging the corner
     assert 10 <= crop.shape[0] <= 100
     assert 10 <= crop.shape[1] <= 100
-
-
-def test_watershed_splits_touching_pieces():
-    # Two disks joined by a thin bridge: a single connected blob that external
-    # contours would merge, but whose distance-transform peaks separate cleanly.
-    mask = np.zeros((200, 300), np.uint8)
-    cv2.circle(mask, (100, 100), 50, 1, -1)
-    cv2.circle(mask, (200, 100), 50, 1, -1)
-    cv2.rectangle(mask, (100, 95), (200, 105), 1, -1)  # thin 10px-tall bridge
-    img = np.full((200, 300, 3), 255, np.uint8)
-    img[mask == 1] = (20, 20, 20)
-    regions = _separate_watershed(mask, img, _min_area(img))
-    assert len(regions) == 2

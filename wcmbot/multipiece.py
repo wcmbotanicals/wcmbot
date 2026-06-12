@@ -1,11 +1,12 @@
 """Multipiece separation + iteration.
 
-**Wave-0 contract (Wave-1 agent D implements region separation).**
-
 Separate a photo of many pieces into per-piece regions, then yield a solved
-``MatchPayload`` per piece. The separation method is a bake-off: simple external
-contours vs distance-transform/watershed for the crowded ``difficult_multipiece``
-grid. Region *ordering* is cosmetic only (the gate scores by **set-match**), so
+``MatchPayload`` per piece. The committed separation method is **external
+contours** — the Wave-2 bake-off measured distance-transform/watershed against
+it and watershed lost decisively (17/28 regions detected on the crowded
+``difficult_multipiece`` grid vs contours' 28/28: its distance peaks merge
+neighbouring pieces, a detection ceiling below the 24-correct gate minimum).
+Region *ordering* is cosmetic only (the gate scores by **set-match**), so
 the legacy ``median(h)*0.6`` row-clustering is demoted to presentation.
 
 **Ownership boundary (do not re-duplicate):** the crop-and-solve loop lives ONLY
@@ -31,23 +32,15 @@ from .pipeline import find_piece
 from .segmentation import border_foreground_fraction, foreground_mask
 
 # Padding around each detected region before solving, so a tight bbox doesn't
-# clip tabs. Single source of truth — no consumer re-hardcodes these. Starting
-# references only; Wave-1 D may re-derive or promote them to MatcherConfig.
+# clip tabs. Single source of truth — no consumer re-hardcodes these.
 PAD_FRACTION = 0.06
 PAD_MIN_PX = 4
 
-# Piece-separation method (bake-off axis — Wave 2 measures "contours" vs
-# "watershed" on the crowded difficult_multipiece grid, then deletes the loser).
-# Both implementations live below; this constant selects the shipped one.
-SEPARATION_METHOD = "contours"
 # Minimum region area to count as a piece (not a speck): a fraction of the image
 # area with an absolute floor. Single-sourced here (not a constant smuggled into
-# a signature); Wave-1 references, may move to MatcherConfig.
+# a signature).
 MIN_AREA_FRACTION = 0.002
 MIN_AREA_PX = 400
-# Distance-transform peak threshold for the watershed separator, as a fraction of
-# the per-image max distance. Single-sourced here; Wave-2 may re-derive.
-WATERSHED_PEAK_FRAC = 0.5
 # Row-clustering tolerance for cosmetic top-to-bottom / left-to-right ordering
 # (fraction of median region height). This is the legacy median(h)*0.6 kept
 # verbatim — but ordering is presentation only (the gate scores by set-match), so
@@ -96,41 +89,6 @@ def _separate_contours(mask01: np.ndarray, min_area: int) -> list[MultipieceRegi
     return [_region_from_contour(c) for c in contours if cv2.contourArea(c) >= min_area]
 
 
-def _separate_watershed(
-    mask01: np.ndarray, image_bgr: np.ndarray, min_area: int
-) -> list[MultipieceRegion]:
-    """Distance-transform + watershed separation — the single committed method
-    when ``SEPARATION_METHOD == "watershed"``. Distance peaks seed one marker per
-    piece, so this also handles non-touching pieces (each gets its own peak); it
-    does NOT silently revert to the contour method (no-fallbacks directive) — an
-    empty/peakless mask yields no regions and the harness quantifies that."""
-    mask255 = (mask01 > 0).astype(np.uint8) * 255
-    dist = cv2.distanceTransform(mask255, cv2.DIST_L2, 5)
-    if dist.max() <= 0:  # empty mask — nothing to separate
-        return []
-    _, peaks = cv2.threshold(dist, WATERSHED_PEAK_FRAC * dist.max(), 255, 0)
-    peaks = peaks.astype(np.uint8)
-    _, markers = cv2.connectedComponents(peaks)
-
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-    sure_bg = cv2.dilate(mask255, kernel, iterations=3)
-    unknown = cv2.subtract(sure_bg, peaks)
-    markers = markers + 1
-    markers[unknown == 255] = 0
-    markers = cv2.watershed(image_bgr, markers)
-
-    regions: list[MultipieceRegion] = []
-    for label in range(2, int(markers.max()) + 1):
-        comp = (markers == label).astype(np.uint8) * 255
-        cnts, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        if not cnts:
-            continue
-        cnt = max(cnts, key=cv2.contourArea)
-        if cv2.contourArea(cnt) >= min_area:
-            regions.append(_region_from_contour(cnt))
-    return regions
-
-
 def _order_regions(regions: list[MultipieceRegion]) -> list[MultipieceRegion]:
     """Cosmetic top-to-bottom, then left-to-right ordering. Presentation only —
     the gate scores multipiece by set-match, so order is not a correctness lever."""
@@ -163,17 +121,13 @@ def find_multipiece_regions(
 ) -> tuple[list[MultipieceRegion], np.ndarray]:
     """Detect per-piece regions. Returns ``(regions, mask01)``.
 
-    Segments via the shared foreground detector, separates pieces by the
-    committed :data:`SEPARATION_METHOD` (contours vs distance-transform/
-    watershed bake-off), filters specks by :func:`_min_area`, then applies
-    cosmetic ordering.
+    Segments via the shared foreground detector, separates pieces by external
+    contours (the committed method — see module docstring for the watershed
+    verdict), filters specks by :func:`_min_area`, then applies cosmetic
+    ordering.
     """
     mask01 = _multipiece_mask(image_bgr, cfg)
-    min_area = _min_area(image_bgr)
-    if SEPARATION_METHOD == "watershed":
-        regions = _separate_watershed(mask01, image_bgr, min_area)
-    else:
-        regions = _separate_contours(mask01, min_area)
+    regions = _separate_contours(mask01, _min_area(image_bgr))
     return _order_regions(regions), mask01
 
 

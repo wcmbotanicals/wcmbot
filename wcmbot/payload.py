@@ -24,9 +24,8 @@ class Match:
     template. ``tl``/``br`` are the piece bounding box in template pixel coords;
     ``center`` is its centroid.
 
-    ``score`` is the single ranking value. Whether it decomposes further (e.g. a
-    raw-correlation + grid-prior split) is decided by the Wave-2 D-axis bake-off
-    winner, which adds the fields it actually has — nothing is pre-shaped here.
+    ``score`` is the single ranking value: raw correlation +
+    ``cfg.grid_weight`` × cell-centre proximity (the adopted soft grid prior).
 
     Note: tab counts are a per-*piece* property, not per-placement, so they live
     on :class:`MatchPayload` (``tabs_x``/``tabs_y``), not here — every
@@ -48,9 +47,9 @@ class Match:
 class MatchPayload:
     """Everything the UI/diagnostics need to render a solve.
 
-    ``*_field`` are the generic correlation representations chosen by the active
-    engine (binary / grayscale-CCOEFF / edges), replacing the legacy
-    ``template_bin``/``piece_bin``. ``matches`` is ranked best-first.
+    ``*_field`` are the engine's correlation imagery (the committed crisp-binary
+    representation), replacing the legacy ``template_bin``/``piece_bin``. Viz
+    treats them as opaque. ``matches`` is ranked best-first.
 
     ``tabs_x``/``tabs_y`` are always present: the deterministic ``normalize``
     front-end runs for every piece (search needs its deskew + ``core_side_px``
@@ -82,7 +81,7 @@ class MultipieceRegion:
     area: float
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, eq=False, weakref_slot=True)
 class PreparedTemplate:
     """A template prepared **once** for matching: border-cropped + cardinally
     rotated RGB plus its grid registration. Representation-independent — the
@@ -90,6 +89,10 @@ class PreparedTemplate:
     representations reuses one prepared template. Produced by
     ``pipeline.prepare_template``; consumed by ``find_piece`` / the engine /
     ``iter_multipiece_payloads``.
+
+    Identity semantics (``eq=False`` + weakref support): a prepared template is
+    an identity-bearing bundle, not a value — that lets ``matching.get_engine``
+    memoize one engine per (template, cfg) without keeping the template alive.
     """
 
     rgb: np.ndarray  # cropped + rotated template, RGB

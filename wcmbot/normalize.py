@@ -1,7 +1,6 @@
 """Piece-normalization front-end (corner/contour based).
 
-**Wave-1 (agent E) — both methods prototyped behind one interface; Wave-2 ships
-ONE.** This is the principled replacement for the legacy heuristic deskew/scale/
+This is the principled replacement for the legacy heuristic deskew/scale/
 tab estimation. From a *clean mask-derived boundary* (see
 ``segmentation.mask_boundary``) we recover 4 core corners and per-side
 flat/tab/hole types, which deterministically yield:
@@ -16,14 +15,15 @@ model):** a tab is an *outward* protrusion that extends the piece bounding box.
 can be (0,0) (all-hole) or (2,2) (all-tab). This matches the legacy fill-ratio
 behaviour (more protruding tabs => lower fill => higher count).
 
-Bake-off (one interface, two methods):
-  - **Method Z** — turning-angle signature. The idea (curvature peaks on the
-    clean contour locate the 4 sharp core corners; smooth tabs/holes spread their
-    curvature and do not) is adapted from Zolver
-    (``Img/filters.py::my_find_corner_signature``), **MIT-licensed** — see the
-    Acknowledgments in README. Reimplemented here from the algorithm, not copied.
-  - **Method R** — Harris + best-fitting-rectangle, **reimplemented** from the
-    public ralbertazzi write-up (the repo has no license — copy NO code).
+The committed method is the **turning-angle signature** (bake-off Method Z):
+curvature peaks on the clean contour locate the 4 sharp core corners — smooth
+tabs/holes spread their curvature and do not. The idea is adapted from Zolver
+(``Img/filters.py::my_find_corner_signature``), **MIT-licensed** — see the
+Acknowledgments in README. Reimplemented here from the algorithm, not copied.
+The Wave-2 bake-off also prototyped Method R (Harris + best-fitting-rectangle,
+reimplemented from the public ralbertazzi write-up) — deleted after measuring
+9/45 real-piece tab accuracy vs Z's 45/45 (Harris on a binary mask fires on
+tab/hole shoulders as readily as on true core corners).
 
 ``side_profiles`` is ordered ``[top, right, bottom, left]``. ``confidence`` is for
 diagnostics/validation ONLY — never a runtime fallback switch (no-fallbacks
@@ -39,12 +39,10 @@ from __future__ import annotations
 
 import itertools
 from dataclasses import dataclass
-from typing import Literal, Protocol, runtime_checkable
+from typing import Literal
 
 import cv2
 import numpy as np
-
-from .config import MatcherConfig
 
 # Per-side classification labels (closed set).
 SideType = Literal["flat", "tab", "hole"]
@@ -86,15 +84,8 @@ class PieceNorm:
     confidence: float = 0.0  # diagnostics only — NOT a fallback switch
 
 
-@runtime_checkable
-class PieceNormalizer(Protocol):
-    def normalize(
-        self, piece_bgr: np.ndarray, mask: np.ndarray, cfg: MatcherConfig
-    ) -> PieceNorm: ...
-
-
 # --------------------------------------------------------------------------- #
-# shared contour / geometry helpers
+# contour / geometry helpers
 # --------------------------------------------------------------------------- #
 def _largest_contour(mask: np.ndarray) -> np.ndarray:
     """External contour (CHAIN_APPROX_NONE) of the largest component, as (M, 2)."""
@@ -377,68 +368,11 @@ def _turning_corners(contour: np.ndarray) -> np.ndarray:
     return best_quad
 
 
-class TurningAngleNormalizer:
-    """Method Z — turning-angle signature (front-runner; idea from Zolver, MIT)."""
-
-    def normalize(
-        self, piece_bgr: np.ndarray, mask: np.ndarray, cfg: MatcherConfig
-    ) -> PieceNorm:
-        contour = _largest_contour(mask)
-        corners = _turning_corners(contour)
-        return _assemble_norm(contour, corners)
-
-
-# --------------------------------------------------------------------------- #
-# Method R — Harris corners + best-fitting rectangle (reimplemented)
-# --------------------------------------------------------------------------- #
-def _harris_candidates(mask: np.ndarray, max_pts: int = 12) -> np.ndarray:
-    """Cluster Harris responses on the binary mask into discrete corner points."""
-    m = (mask > 0).astype(np.float32)
-    resp = cv2.cornerHarris(m, blockSize=5, ksize=3, k=0.04)
-    strong = (resp > 0.1 * resp.max()).astype(np.uint8)
-    n, _, _, centroids = cv2.connectedComponentsWithStats(strong, connectivity=8)
-    pts = centroids[1:]  # drop background centroid
-    if len(pts) <= max_pts:
-        return pts
-    # keep the strongest clusters by peak response
-    strengths = [resp[int(round(y)), int(round(x))] for x, y in pts]
-    order = np.argsort(strengths)[::-1][:max_pts]
-    return pts[order]
-
-
-def _best_rect(points: np.ndarray) -> np.ndarray:
-    """Pick the 4 points maximising area × rectangularness — the outermost convex
-    corners form the largest near-right-angled quad (tabs sit between corners)."""
-    if len(points) < 4:
-        raise ValueError("Method R: fewer than 4 corner candidates")
-    best_quad, best_score = None, -1.0
-    for combo in itertools.combinations(range(len(points)), 4):
-        quad = _order_quad(points[list(combo)])
-        score = _polygon_area(quad) * _rectangularness(quad)
-        if score > best_score:
-            best_score, best_quad = score, quad
-    if best_quad is None:  # degenerate (e.g. all-collinear candidates)
-        raise ValueError("Method R: no rectangle found among corner candidates")
-    return best_quad
-
-
-class HarrisRectNormalizer:
-    """Method R — Harris corners + best-fitting rectangle (reimplemented from the
-    public write-up; no code copied from the unlicensed repo)."""
-
-    def normalize(
-        self, piece_bgr: np.ndarray, mask: np.ndarray, cfg: MatcherConfig
-    ) -> PieceNorm:
-        contour = _largest_contour(mask)
-        corners = _best_rect(_harris_candidates(mask))
-        return _assemble_norm(contour, corners)
-
-
-def get_normalizer(cfg: MatcherConfig) -> PieceNormalizer:
-    """Resolve the normalizer for ``cfg.normalizer`` (bake-off axis A — dev-time
-    selection, not a runtime fallback; the Wave-2 winner ships alone)."""
-    if cfg.normalizer == "turning_angle":
-        return TurningAngleNormalizer()
-    if cfg.normalizer == "harris_rect":
-        return HarrisRectNormalizer()
-    raise ValueError(f"Unknown normalizer: {cfg.normalizer!r}")
+def normalize_piece(mask: np.ndarray) -> PieceNorm:
+    """Normalize one piece from its clean {0,1} mask (the committed front-end:
+    turning-angle cornering; idea from Zolver, MIT). The mask is the only input
+    the geometry needs — the printed imagery never enters (Canny-on-raw was the
+    legacy failure mode this module exists to kill)."""
+    contour = _largest_contour(mask)
+    corners = _turning_corners(contour)
+    return _assemble_norm(contour, corners)
