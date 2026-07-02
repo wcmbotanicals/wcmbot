@@ -68,7 +68,7 @@ jobs:
           uv run playwright install chromium
 
       # Step 6: Run pytest tests
-      # Execute all tests with verbose output (configured in pytest.ini)
+      # Pytest options live in pyproject.toml [tool.pytest.ini_options]
       # Using short traceback format for cleaner output
       - name: Run tests with pytest
         run: |

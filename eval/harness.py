@@ -374,40 +374,77 @@ def run_tabs_only(overrides: dict[str, object] | None = None) -> list[TabResult]
 # --------------------------------------------------------------------------- #
 # reporting
 # --------------------------------------------------------------------------- #
+def _anchor_regressed(r: SingleResult, base: float | None) -> bool:
+    """A correct placement whose absolute score dropped below its frozen anchor
+    (beyond ``SCORE_EPSILON``) — a silent match-quality regression."""
+    return (
+        r.status == "ok"
+        and base is not None
+        and r.score is not None
+        and r.score < base - SCORE_EPSILON
+    )
+
+
+def _gate_verdict(
+    singles: list[SingleResult],
+    multi: list[GridResult],
+    baseline: dict[tuple[str, str], float],
+) -> dict:
+    """The gate verdict as pure data (shared by the human report and --json).
+
+    The hard gate is CORRECTNESS (semantics-free): all singles exact +
+    multipiece set-match + the tab floor on tab-checked grids. The baseline
+    anchor guards against silent match-quality drops on top; the top1-top2
+    margin is reported per piece as the confidence signal.
+    """
+    n_ok = sum(r.status == "ok" for r in singles)
+    n_err = sum(r.status == "error" for r in singles)
+    anchor_regressions = [
+        r.case.piece
+        for r in singles
+        if _anchor_regressed(r, baseline.get((r.case.template_id, r.case.piece)))
+    ]
+    gate_singles = n_ok == len(singles)
+    multi_all_pass = all(r.status == "ok" for r in multi)
+    errors = bool(n_err) or any(r.status == "error" for r in multi)
+    passed = gate_singles and multi_all_pass and not anchor_regressions
+    return {
+        "singles_exact": n_ok,
+        "singles_total": len(singles),
+        "singles_tabs_ok": sum(bool(r.tabs_ok) for r in singles),
+        "anchor_regressions": anchor_regressions,
+        "gate_singles": gate_singles,
+        "gate_multipiece": multi_all_pass,
+        "errors": errors,
+        "passed": passed and not errors,
+    }
+
+
 def _report_singles(
     results: list[SingleResult], baseline: dict[tuple[str, str], float]
-) -> dict:
-    """Report single-piece results.
+) -> None:
+    """Report single-piece results (see ``_gate_verdict`` for the gate logic).
 
-    The HARD gate is correctness — exact (tabs, rot, row, col) — which is
-    semantics-free (ground-truth positions never change). On top of it:
-
-      * the absolute top-1 ``score`` is anchored against ``baseline.csv``
-        (frozen from a gate-green run of the adopted combo, so the comparison
-        is like-for-like); a drop beyond ``SCORE_EPSILON`` flags a silent
-        match-quality regression even when the placement stays correct;
-      * the top1-top2 ``margin`` is reported per piece as the confidence
-        signal (a correct placement that wins by a healthy margin is robust).
+    * the absolute top-1 ``score`` is anchored against ``baseline.csv``
+      (frozen from a gate-green run of the adopted combo, so the comparison
+      is like-for-like); a drop beyond ``SCORE_EPSILON`` flags a silent
+      match-quality regression even when the placement stays correct;
+    * the top1-top2 ``margin`` is reported per piece as the confidence
+      signal (a correct placement that wins by a healthy margin is robust).
     """
     print("\n=== SINGLE PIECES (exact tabs+rot+row+col) ===")
     n_ok = n_err = n_tabs_ok = 0
-    anchor_regressions: list[str] = []
     for r in results:
-        key = (r.case.template_id, r.case.piece)
-        base = baseline.get(key)
+        base = baseline.get((r.case.template_id, r.case.piece))
         flag = {"ok": "PASS", "wrong": "FAIL", "error": "ERR "}[r.status]
         score_str = f"{r.score:.4f}" if r.score is not None else "  -  "
         base_str = f"{base:.4f}" if base is not None else "  -  "
         margin_str = f"{r.margin:.4f}" if r.margin is not None else "  -  "
-        reg = ""
-        if (
-            r.status == "ok"
-            and base is not None
-            and r.score is not None
-            and r.score < base - SCORE_EPSILON
-        ):
-            reg = f"  <-- ANCHOR REGRESSION (base {base:.4f})"
-            anchor_regressions.append(r.case.piece)
+        reg = (
+            f"  <-- ANCHOR REGRESSION (base {base:.4f})"
+            if _anchor_regressed(r, base)
+            else ""
+        )
         print(
             f"  [{flag}] {r.case.template_id:13s} {r.case.piece:18s} "
             f"score={score_str} margin={margin_str} base={base_str} {r.detail}{reg}"
@@ -420,13 +457,13 @@ def _report_singles(
             n_tabs_ok += 1
     print(f"  -> {n_ok}/{len(results)} exact  ({n_err} errored)")
     print(f"  -> tabs alone: {n_tabs_ok}/{len(results)}")
-    return {
-        "ok": n_ok,
-        "total": len(results),
-        "errors": n_err,
-        "tabs_ok": n_tabs_ok,
-        "anchor_regressions": anchor_regressions,
-    }
+    times = sorted(r.runtime_s for r in results if r.status != "error")
+    if times:
+        p95 = times[min(len(times) - 1, max(0, -(-95 * len(times) // 100) - 1))]
+        print(
+            f"  -> runtime: mean {sum(times) / len(times):.2f}s  "
+            f"p95 {p95:.2f}s  total {sum(times):.1f}s"
+        )
 
 
 def _report_multipiece(results: list[GridResult]) -> dict:
@@ -524,7 +561,10 @@ def main(argv: list[str] | None = None) -> int:
         "only) — the registration-jitter robustness stress",
     )
     ap.add_argument(
-        "--json", action="store_true", help="emit raw results as JSON (no report)"
+        "--json",
+        action="store_true",
+        help="emit results + gate verdict as one JSON document on stdout, "
+        "suppressing the human report",
     )
     args = ap.parse_args(argv)
     overrides = _parse_overrides(args.override)
@@ -541,60 +581,69 @@ def main(argv: list[str] | None = None) -> int:
     baseline = load_baseline()
     singles = run_singles(overrides, jitter_px=args.jitter)
     multi = [] if args.singles else run_multipiece(overrides)
+    verdict = _gate_verdict(singles, multi, baseline)
 
     if args.json:
+        # One parseable JSON document on stdout, nothing else (notices below
+        # go to stderr).
         print(
             json.dumps(
                 {
                     "overrides": overrides,
                     "singles": [asdict(r) for r in singles],
                     "multipiece": [asdict(r) for r in multi],
+                    "gate": verdict,
                 },
                 indent=2,
             )
         )
-
-    if not baseline:
-        print("WARNING: no baseline.csv found — anchor check disabled.")
-    s = _report_singles(singles, baseline)
-    m = {"all_pass": True, "errors": False}
-    if not args.singles:
-        m = _report_multipiece(multi)
-
-    # Gate verdict. The hard gate is CORRECTNESS (semantics-free): all singles
-    # exact + multipiece set-match + the tab floor on tab-checked grids. The
-    # baseline anchor guards against silent match-quality drops on top; the
-    # top1-top2 margin is reported per piece as the confidence signal.
-    gate_singles = s["ok"] == s["total"]
-    anchor_ok = not s["anchor_regressions"]
-    gate_multi = m["all_pass"]
-    print("\n=== GATE ===")
-    if s["errors"] or m["errors"]:
-        print("  ERRORS during evaluation — gate cannot pass (see ERR lines above).")
-        return 2
-    passed = gate_singles and gate_multi and anchor_ok
-    singles_flag = "PASS" if gate_singles else "FAIL"
-    print(f"  singles (exact): {singles_flag} ({s['ok']}/{s['total']})")
-    print(f"  multipiece (set-match + tab floor): {'PASS' if gate_multi else 'FAIL'}")
-    if s["anchor_regressions"]:
-        print(f"  baseline anchor: FAIL ({len(s['anchor_regressions'])} regressed)")
     else:
-        print("  baseline anchor: PASS")
-    print(f"  OVERALL: {'PASS ✅' if passed else 'FAIL ❌'}")
+        if not baseline:
+            print("WARNING: no baseline.csv found — anchor check disabled.")
+        _report_singles(singles, baseline)
+        if not args.singles:
+            _report_multipiece(multi)
+        print("\n=== GATE ===")
+        if verdict["errors"]:
+            print(
+                "  ERRORS during evaluation — gate cannot pass (see ERR lines above)."
+            )
+        else:
+            print(
+                f"  singles (exact): {'PASS' if verdict['gate_singles'] else 'FAIL'} "
+                f"({verdict['singles_exact']}/{verdict['singles_total']})"
+            )
+            print(
+                f"  multipiece (set-match + tab floor): "
+                f"{'PASS' if verdict['gate_multipiece'] else 'FAIL'}"
+            )
+            if verdict["anchor_regressions"]:
+                print(
+                    f"  baseline anchor: FAIL "
+                    f"({len(verdict['anchor_regressions'])} regressed)"
+                )
+            else:
+                print("  baseline anchor: PASS")
+            print(f"  OVERALL: {'PASS ✅' if verdict['passed'] else 'FAIL ❌'}")
+
+    if verdict["errors"]:
+        return 2
 
     if args.freeze_baseline:
-        if not gate_singles:
-            print("  --freeze-baseline REFUSED: not all singles passed.")
+        if not verdict["gate_singles"]:
+            print("--freeze-baseline REFUSED: not all singles passed.", file=sys.stderr)
             return 1
         with open(BASELINE_CSV, "w", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(["template_id", "piece", "score"])
             for r in singles:
                 writer.writerow([r.case.template_id, r.case.piece, f"{r.score:.6f}"])
-        print(f"  baseline frozen -> {BASELINE_CSV} ({len(singles)} rows)")
+        print(
+            f"baseline frozen -> {BASELINE_CSV} ({len(singles)} rows)", file=sys.stderr
+        )
         return 0
 
-    return 0 if passed else 1
+    return 0 if verdict["passed"] else 1
 
 
 if __name__ == "__main__":

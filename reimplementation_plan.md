@@ -68,7 +68,7 @@ wcmbot/
   cli/               # Wave 3: export_grid.py
 eval/
   harness.py         # the gate runner — sweepable, JSON-able, --tabs-only diagnostic
-  baseline.csv       # frozen legacy scores (B0 anchor)
+  baseline.csv       # frozen adopted-combo scores (--freeze-baseline anchor)
   data/              # frozen ground truth (singles.csv, multipiece_expected.json)
 tests/               # test_contracts.py (live pins), test_functional.py (gate, xfail till Wave 2), per-module units
 ```

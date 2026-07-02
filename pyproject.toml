@@ -41,6 +41,7 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "--tb=short"
 markers = [
     "e2e: end-to-end ground-truth gate cases (slow; exercise the full pipeline)",
 ]
