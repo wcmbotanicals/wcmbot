@@ -155,11 +155,34 @@ def test_search_places_cut_cell(rot):
     engine = get_engine(cfg, prepared)
     assert isinstance(engine, ClassicalEngine)
     piece, mask, norm = _piece_from_cell(template, row=3, col=5, rot=rot)
-    matches = engine.search(piece, mask, norm, cfg)
+    pattern, mask_f = engine.piece_pattern(piece, mask)
+    matches = engine.search(pattern, mask_f, norm, cfg)
     top = matches[0]
     assert (top.row, top.col, top.rot) == (3, 5, rot)
     assert matches == sorted(matches, key=lambda m: m.score, reverse=True)
     assert len(top.contours) >= 1
+
+
+def test_search_parallel_matches_serial(monkeypatch):
+    """Threaded eval assembly must be byte-identical to a serial loop —
+    parallelism is an implementation detail, never a semantics axis."""
+    from wcmbot.matching import search as search_mod
+
+    template = _template_rgb()
+    cfg = build_matcher_config({"cols": COLS, "rows": ROWS})
+    engine = get_engine(cfg, _prepared(template))
+    piece, mask, norm = _piece_from_cell(template, row=2, col=7, rot=90)
+    pattern, mask_f = engine.piece_pattern(piece, mask)
+
+    threaded = engine.search(pattern, mask_f, norm, cfg)
+    monkeypatch.setattr(
+        search_mod, "_run_parallel", lambda tasks: [task() for task in tasks]
+    )
+    serial = engine.search(pattern, mask_f, norm, cfg)
+
+    assert [
+        (m.score, m.rot, m.scale, m.tl, m.br, m.center, m.row, m.col) for m in threaded
+    ] == [(m.score, m.rot, m.scale, m.tl, m.br, m.center, m.row, m.col) for m in serial]
 
 
 def test_search_empty_when_pattern_too_big():
@@ -176,8 +199,9 @@ def test_search_empty_when_pattern_too_big():
         core_corners=np.array([[0, 0], [999, 0], [999, 999], [0, 999]], float),
         side_profiles=["flat"] * 4,
     )
+    pattern, mask_f = engine.piece_pattern(piece, mask)
     with pytest.raises(ValueError, match="no placement candidates"):
-        engine.search(piece, mask, norm, cfg)
+        engine.search(pattern, mask_f, norm, cfg)
 
 
 def test_get_engine_unknown_raises():

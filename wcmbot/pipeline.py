@@ -105,8 +105,10 @@ def find_piece(
 
     piece_rgb = bgr_to_rgb(piece_crop)
     engine = get_engine(cfg, template)
-    matches = engine.search(piece_rgb, mask_crop, norm_crop, cfg)
-    piece_field, _ = engine.piece_pattern(piece_rgb, mask_crop)
+    # The engine's piece imagery is built ONCE here and serves both the search
+    # and the payload's diagnostic piece_field (previously derived twice).
+    piece_field, pattern_mask = engine.piece_pattern(piece_rgb, mask_crop)
+    matches = engine.search(piece_field, pattern_mask, norm_crop, cfg)
     return MatchPayload(
         template_rgb=template.rgb,
         template_field=engine.field,

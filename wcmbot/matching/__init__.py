@@ -39,9 +39,10 @@ __all__ = [
 @runtime_checkable
 class MatchEngine(Protocol):
     """See module docstring. ``field`` is the engine's template-side
-    correlation field (opaque to viz); ``piece_pattern`` is the piece-side
-    imagery (pattern, mask) — exposed so the pipeline can put it on the
-    payload as ``piece_field`` without re-deriving it."""
+    correlation field (opaque to viz); ``piece_pattern`` builds the engine's
+    piece-side imagery (pattern, mask) **once per piece** — the caller feeds
+    it to ``search`` and puts the pattern on the payload as ``piece_field``
+    (one derivation, two consumers)."""
 
     field: np.ndarray
 
@@ -51,12 +52,13 @@ class MatchEngine(Protocol):
 
     def search(
         self,
-        piece_rgb: np.ndarray,
-        piece_mask: np.ndarray,
+        pattern: np.ndarray,
+        mask: np.ndarray,
         norm: PieceNorm,
         cfg: MatcherConfig,
     ) -> list[Match]:
-        """Return ranked placement candidates (best first)."""
+        """Return ranked placement candidates (best first) for this engine's
+        own piece imagery from :meth:`piece_pattern`."""
         ...
 
 

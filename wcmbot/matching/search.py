@@ -30,6 +30,10 @@ tab width).
 
 from __future__ import annotations
 
+import os
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+
 import cv2
 import numpy as np
 
@@ -58,6 +62,25 @@ _COMBO_CANDIDATES = 12
 # max(_DEDUP_MIN_PX, _DEDUP_FRAC × pattern side) describe the same placement.
 _DEDUP_MIN_PX = 12.0
 _DEDUP_FRAC = 0.25
+
+
+def _run_parallel(tasks: list[Callable[[], list]]) -> list[list]:
+    """Run independent eval tasks on a thread pool, returning their results
+    in **submission order**.
+
+    cv2 releases the GIL and ``TM_CCORR_NORMED`` does not thread internally
+    (measured: ~40 ms/call regardless of ``cv2.setNumThreads``), so threading
+    across the independent (rot, tilt, scale) evals is a pure wall-clock win.
+    Submission-order collection (never ``as_completed``) plus pure per-task
+    inputs keep the assembled candidate list byte-identical to a serial loop
+    for any worker count — parallelism here is an implementation detail, not
+    a semantics axis. Worker count is derived, not tuned."""
+    if len(tasks) <= 1:
+        return [task() for task in tasks]
+    workers = min(len(tasks), os.cpu_count() or 1)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(task) for task in tasks]
+        return [future.result() for future in futures]
 
 
 def _rotate_point_quadrant(
@@ -139,12 +162,14 @@ class ClassicalEngine:
 
     def search(
         self,
-        piece_rgb: np.ndarray,
-        piece_mask: np.ndarray,
+        pattern0: np.ndarray,
+        mask0: np.ndarray,
         norm: PieceNorm,
         cfg: MatcherConfig,
     ) -> list[Match]:
-        pattern0, mask0 = self.piece_pattern(piece_rgb, piece_mask)
+        """Rank placements for one piece. ``pattern0``/``mask0`` are this
+        engine's own piece imagery from :meth:`piece_pattern` (computed once
+        per piece by the caller — it is also the payload's ``piece_field``)."""
         grid = self.grid
         fh, fw = self.field.shape[:2]
 
@@ -153,7 +178,9 @@ class ClassicalEngine:
         coarse_scales = scale0 * np.linspace(lo, hi, _SCALE_STEPS)
         core0 = norm.core_corners.mean(axis=0)  # (x, y) in the piece frame
 
-        # cache the rotated+tilted pattern per (rot, tilt); reused by both passes
+        # cache the rotated+tilted pattern per (rot, tilt); reused by both
+        # passes. Pre-populated serially below so the threaded eval tasks only
+        # ever READ it (no shared mutable state inside _run_parallel).
         prepped: dict[tuple[int, float], tuple] = {}
 
         def _prep(rot: int, tilt: float):
@@ -184,15 +211,31 @@ class ClassicalEngine:
                 out.extend((m, float(tilt)) for m in matches)
             return out
 
-        candidates: list[tuple[Match, float]] = []
+        tilts = _tilt_angles(cfg)
         for rot in cfg.rotations:
-            for tilt in _tilt_angles(cfg):
-                candidates.extend(_eval(rot, tilt, coarse_scales))
+            for tilt in tilts:
+                _prep(rot, tilt)
+
+        coarse_chunks = _run_parallel(
+            [
+                (lambda r=rot, t=tilt, s=float(scale): _eval(r, t, [s]))
+                for rot in cfg.rotations
+                for tilt in tilts
+                for scale in coarse_scales
+            ]
+        )
+        candidates: list[tuple[Match, float]] = [
+            c for chunk in coarse_chunks for c in chunk
+        ]
 
         # fine pass: re-run the best distinct (rot, tilt, scale) combos at a
         # finer scale grid around their coarse optimum (coarse-to-fine; this
         # runs for every piece — it is refinement, not a recovery fallback).
+        # Selection iterates a sorted SNAPSHOT of the coarse candidates, so
+        # collecting the tasks first and running them afterwards is identical
+        # to the serial extend-as-you-go loop.
         seen: set[tuple[int, float, float]] = set()
+        fine_tasks: list = []
         for match, tilt in sorted(candidates, key=lambda c: c[0].score, reverse=True):
             if len(seen) == _REFINE_COMBOS:
                 break
@@ -203,7 +246,12 @@ class ClassicalEngine:
             fine = match.scale * np.linspace(
                 1 - _FINE_SPAN, 1 + _FINE_SPAN, _FINE_STEPS
             )
-            candidates.extend(_eval(match.rot, tilt, fine))
+            fine_tasks.extend(
+                (lambda r=match.rot, t=tilt, s=float(scale): _eval(r, t, [s]))
+                for scale in fine
+            )
+        for chunk in _run_parallel(fine_tasks):
+            candidates.extend(chunk)
 
         top = _select_top([m for m, _ in candidates], cfg.top_match_count)
         _attach_contours(top, mask0)
