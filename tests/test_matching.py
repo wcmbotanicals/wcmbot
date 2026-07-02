@@ -18,7 +18,7 @@ from wcmbot.imaging import rotate_quadrant
 from wcmbot.matching import ClassicalEngine, get_engine
 from wcmbot.matching.backend import OpenCVBackend, TorchBackend, get_backend
 from wcmbot.matching.representation import BinaryRepresentation
-from wcmbot.matching.search import _rotate_point_quadrant
+from wcmbot.matching.search import _proximity_map, _rotate_point_quadrant, _score_soft
 from wcmbot.normalize import PieceNorm
 from wcmbot.payload import PreparedTemplate
 
@@ -183,6 +183,54 @@ def test_search_parallel_matches_serial(monkeypatch):
     assert [
         (m.score, m.rot, m.scale, m.tl, m.br, m.center, m.row, m.col) for m in threaded
     ] == [(m.score, m.rot, m.scale, m.tl, m.br, m.center, m.row, m.col) for m in serial]
+
+
+def test_proximity_map_matches_scalar_reference():
+    """The vectorized prior map must be bit-identical to the scalar formula
+    (same floor/clamp as px_to_cell, same hypot) at every float position."""
+    cfg = build_matcher_config({"cols": 7, "rows": 5})
+    grid = register_grid((57, 93), cfg)  # non-square cells
+
+    def scalar(cx: float, cy: float) -> float:
+        row, col = grid.px_to_cell(cx, cy)
+        gx, gy = grid.cell_center(row, col)
+        max_dist = 0.5 * float(np.hypot(grid.cell_w, grid.cell_h))
+        dist = float(np.hypot(cx - gx, cy - gy))
+        return max(0.0, 1.0 - min(dist / max_dist, 1.0))
+
+    for core_off in ((0.0, 0.0), (3.7, 12.25), (17.5, 0.1)):
+        prox = _proximity_map(core_off, (23, 31), grid)
+        ref = np.array(
+            [
+                [scalar(x + core_off[0], y + core_off[1]) for x in range(31)]
+                for y in range(23)
+            ]
+        )
+        np.testing.assert_array_equal(prox, ref)
+
+
+def test_score_soft_ranks_by_combined_map():
+    """A position within grid_weight of the raw peak but OUTSIDE the raw
+    top-k must still win when the prior favours it — the top-k is taken on
+    the full combined map, not on raw correlation (the Wave 2.5 fix)."""
+    cfg = build_matcher_config({"cols": 8, "rows": 6, "grid_weight": 0.06})
+    grid = register_grid((60, 80), cfg)  # 10x10 px cells
+    res = np.zeros((51, 71), np.float32)
+    # Raw winner + 12 fillers sit on cell corners (proximity exactly 0), so
+    # the OLD raw-top-12 selection would exclude the true combined winner.
+    res[10, 10] = 0.50  # raw peak, prox 0 -> combined 0.50
+    fillers = [(10, x) for x in (20, 30, 40, 50)] + [
+        (y, x) for y in (20, 30) for x in (10, 20, 30, 40)
+    ]
+    for y, x in fillers:
+        res[y, x] = 0.49
+    res[5, 5] = 0.48  # cell (1,1) centre, prox 1 -> combined 0.54: the winner
+
+    matches = _score_soft(res, (0.0, 0.0), (10, 10), 0, 1.0, grid, cfg)
+    top = matches[0]
+    assert top.tl == (5, 5)
+    assert (top.row, top.col) == (1, 1)
+    assert top.score == pytest.approx(float(np.float32(0.48)) + 0.06, abs=1e-12)
 
 
 def test_search_empty_when_pattern_too_big():

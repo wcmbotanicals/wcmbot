@@ -123,13 +123,40 @@ def _tilt_pattern(
     return pat, msk, transform_points(core[None, :], matrix)[0]
 
 
-def _grid_proximity(cx: float, cy: float, grid: GridRegistration) -> float:
-    """1 at a cell centre, decaying linearly to 0 at half a cell diagonal."""
-    row, col = grid.px_to_cell(cx, cy)
-    gx, gy = grid.cell_center(row, col)
+def _proximity_map(
+    core_off: tuple[float, float],
+    res_shape: tuple[int, int],
+    grid: GridRegistration,
+) -> np.ndarray:
+    """Cell-centre proximity (1 at a centre, linear to 0 at half a cell
+    diagonal) for EVERY placement position of a result map, evaluated at the
+    exact float core positions ``(x0 + core_off, y0 + core_off)``.
+
+    Separable by construction — the distance to the containing cell's centre
+    decomposes into a per-column dx and per-row dy (same floor/clamp
+    semantics as ``geometry.px_to_cell``) — so the full map costs two 1-D
+    passes + one outer ``hypot``. No interpolation anywhere: resampling a
+    cone-shaped surface would err ~1e-3-scale in score, real money against
+    piece_3's ~0.011 margin."""
+    ox, oy = float(core_off[0]), float(core_off[1])
+    rh, rw = res_shape
+    xs = np.arange(rw, dtype=np.float64) + ox
+    ys = np.arange(rh, dtype=np.float64) + oy
+    cols = np.clip(
+        np.floor((xs - grid.origin_x) / grid.cell_w).astype(np.int64) + 1,
+        1,
+        grid.cols,
+    )
+    rows = np.clip(
+        np.floor((ys - grid.origin_y) / grid.cell_h).astype(np.int64) + 1,
+        1,
+        grid.rows,
+    )
+    dx = xs - (grid.origin_x + (cols - 0.5) * grid.cell_w)
+    dy = ys - (grid.origin_y + (rows - 0.5) * grid.cell_h)
     max_dist = 0.5 * float(np.hypot(grid.cell_w, grid.cell_h))
-    dist = float(np.hypot(cx - gx, cy - gy))
-    return max(0.0, 1.0 - min(dist / max_dist, 1.0))
+    prox = 1.0 - np.hypot(dx[None, :], dy[:, None]) / max_dist
+    return np.clip(prox, 0.0, 1.0)
 
 
 class ClassicalEngine:
@@ -295,20 +322,32 @@ def _score_soft(
     grid: GridRegistration,
     cfg: MatcherConfig,
 ) -> list[Match]:
-    """Top candidates for one (rotation, scale) combo: full-map peaks scored
-    as correlation + ``cfg.grid_weight`` × cell-centre proximity, snapped to
-    the cell the piece core lands in."""
-    flat = res.ravel()
+    """Top candidates for one (rotation, scale) combo: peaks of the FULL
+    combined map ``correlation + cfg.grid_weight × cell-centre proximity``,
+    snapped to the cell the piece core lands in.
+
+    The top-k is taken on the combined map — the declared scoring semantics.
+    (Until Wave 2.5 the k peaks were selected by raw correlation and the
+    prior added only to those k: a position within ``grid_weight`` of the
+    raw peak but outside its top-k could never win, a live approximation at
+    piece_3/piece_2 margin scale.)"""
+    combined = res.astype(np.float64) + cfg.grid_weight * _proximity_map(
+        core_off, res.shape, grid
+    )
+    flat = combined.ravel()
     k = min(flat.size, _COMBO_CANDIDATES)
     order = np.argpartition(flat, -k)[-k:]
     order = order[np.argsort(flat[order])[::-1]]
     out: list[Match] = []
     for pos in order:
-        y0, x0 = divmod(int(pos), res.shape[1])
+        y0, x0 = divmod(int(pos), combined.shape[1])
         cx, cy = x0 + core_off[0], y0 + core_off[1]
         row, col = grid.px_to_cell(cx, cy)
-        score = float(flat[pos]) + cfg.grid_weight * _grid_proximity(cx, cy, grid)
-        out.append(_make_match(score, x0, y0, size_wh, core_off, rot, scale, row, col))
+        out.append(
+            _make_match(
+                float(flat[pos]), x0, y0, size_wh, core_off, rot, scale, row, col
+            )
+        )
     return out
 
 
