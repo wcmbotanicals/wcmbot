@@ -244,11 +244,23 @@ refine × coarse-to-fine scale refine around the front-end estimate.
 
 ## Open risks
 
-- **piece_2 is the known-miss** under the adopted gray_ccoeff (clean template:
-  loses to a rot=270 impostor at (6,29) by .0028; places CORRECTLY under both
-  2 px and 4 px jitter with margins .0018/.0065 — a razor-thin registration-
-  sensitive tie). Wave 2.5 phase 4 owes it a root-cause; do not "fix" it by
-  weight-twiddling.
+- **piece_2 is the known-miss — root-caused (Wave 2.5 phase 4), fix deferred.**
+  The self-similar maze print produces a rot-90/270 impostor *pack*: the clean
+  top-5 are ALL impostors within .0083, the truth sits just below (it wins
+  under jitter). Forensics found a real, quantified input defect underneath:
+  the die-cut grid is offset from the registered full-extent grid by
+  **~(+6,+2) px on sample** (mean correct-match residual (+3.78,+1.69),
+  → (+0.07,+0.90) when the content is shifted (6,2)) and **~(−3.5,−2) px on
+  grass** — up to 20% of a cell at sample's left columns, depressing the soft
+  prior exactly where truths land. BUT: piece_2 flips correct only via the
+  y-component, and even calibrated its margin is ≤ .002 — recovery would be
+  fragile. A per-template registration calibration is the principled future
+  fix; its only calibration signal today is the gate pieces themselves
+  (n=13, residual std ~3.5 px → leakage/overfit risk), so it is deferred as
+  a measured follow-up (probes: `tmp/wave25_diag/`). Do NOT weight-twiddle it.
+- **difficult grid's single miss**: region 24's true home is edge cell
+  (9,35); it places at (17,12) (prox .72). Right-edge columns suffer the
+  registration offset most — same root as above.
 - **Singles margins remain thin on the hard cases** (gray scale: piece_3
   .0040, piece_5 .0041 are the thinnest passing; magnitudes are CCOEFF-scale
   ~0.19–0.26, not comparable to the old binary numbers). Any future change
@@ -415,8 +427,19 @@ switch. Phases (one gate-green commit each):
   reshaped to three aggregate tests (user request — a known-miss single must
   not redden the suite); baseline + record re-frozen (total 71).
 
+- *Phase 4 — forensics (no code change; findings above in Open risks):*
+  probed piece_2's top-5 provenance, per-piece registration residuals on all
+  correct singles, a signed template-shift sweep, and the difficult grid's
+  miss. Verdict: impostor-pack near-tie sitting on a real ~(+6,+2)px (sample)
+  / ~(−3.5,−2)px (grass) print-to-cut registration offset; calibration
+  deferred (leakage/overfit risk with n=13 — see Open risks). Neither
+  template has printed grid lines, so no intrinsic template-only fit exists.
+
 *Wave 2.5 discoveries:* (1) gray margins on grass are 2–3× binary's — the
 switch bought multipiece headroom AND confidence; (2) piece_2's miss is a
-clean-template-only near-tie (correct under jitter) — forensics owed in
-phase 4; (3) the harness `--json`/runtime instrumentation paid for itself
-immediately (the bit-identity proof and this table came straight from it).
+clean-template-only near-tie (correct under jitter) — root-caused in phase 4
+as impostor pack × registration offset; (3) the harness `--json`/runtime
+instrumentation paid for itself immediately (the bit-identity proof and this
+table came straight from it); (4) the registered grid ≠ the die-cut grid —
+a measurable, systematic offset exists per template, invisible to any
+template-only registration.
