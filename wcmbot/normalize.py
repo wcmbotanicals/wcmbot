@@ -157,7 +157,8 @@ def _deskew_from_quad(quad: np.ndarray) -> float:
     Averages all four side angles (circularly, on 4θ so the mod-90 wrap is
     handled) instead of trusting the top edge alone: corner localization
     jitter of a few px swings a single side by several degrees, and a 2°
-    deskew error measurably costs ~0.05 of crisp-binary correlation. The
+    deskew error measurably costs ~0.05 of correlation (measured on the
+    Wave-2 crisp-binary imagery). The
     piece is leveled by ``imaging.rotate_expand(piece, -deskew)``."""
     vecs = [quad[(i + 1) % 4] - quad[i] for i in range(4)]
     angles4 = [4.0 * np.arctan2(v[1], v[0]) for v in vecs]

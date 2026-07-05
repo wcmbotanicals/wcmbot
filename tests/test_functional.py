@@ -3,79 +3,81 @@
 These are the ported correctness assertions (the non-negotiable gate). Ground
 truth is loaded from ``eval/data/`` — the values are sacred and must never be
 edited to make a regression pass (per AGENTS.md). The richer reporting version
-lives in ``eval/harness.py``; this file is the pytest-shaped gate, live since
-Wave 2 wired the pipeline.
+lives in ``eval/harness.py``; this file is the pytest-shaped gate, asserting
+the same **aggregate ratchet** semantics (user decision, Wave 2.5: overall
+matches outrank subsets — a known-miss single must not redden the suite while
+the frozen total is met). The heavy runs happen once per module via fixtures;
+the runners themselves exercise the public API (``prepare_template`` /
+``find_piece`` / ``iter_multipiece_payloads``).
 """
 
 from __future__ import annotations
 
-import os
-
 import pytest
 
 from eval.harness import (
-    REGISTRY,
-    SingleCase,
-    config_for,
-    load_multipiece_expected,
-    load_singles,
-    set_match_count,
+    load_gate_record,
+    run_multipiece,
+    run_singles,
 )
-from wcmbot import find_piece_in_template, prepare_template
-from wcmbot.imaging import load_bgr
-from wcmbot.multipiece import iter_multipiece_payloads
 
-SINGLES = load_singles()
-MULTIPIECE = load_multipiece_expected()
+RECORD = load_gate_record()
+
+
+@pytest.fixture(scope="module")
+def singles_results():
+    return run_singles()
+
+
+@pytest.fixture(scope="module")
+def multipiece_results():
+    return run_multipiece()
+
+
+def _singles_floor(n_cases: int) -> int:
+    # Before any frozen record exists, fall back to all-exact strictness.
+    return RECORD["singles_correct"] if RECORD else n_cases
 
 
 @pytest.mark.e2e
-@pytest.mark.parametrize(
-    "case", SINGLES, ids=[f"{c.template_id}/{c.piece}" for c in SINGLES]
-)
-def test_single_piece_exact(case: SingleCase):
-    spec = REGISTRY.get(case.template_id)
-    piece_path = os.path.join(os.fspath(spec.piece_dirs[0]), case.piece)
-    payload = find_piece_in_template(
-        piece_path,
-        os.fspath(spec.template_path),
-        matcher_config=config_for(case.template_id),
+def test_singles_meet_ratchet(singles_results):
+    errors = [r for r in singles_results if r.status == "error"]
+    assert not errors, f"singles errored: {[(r.case.piece, r.detail) for r in errors]}"
+    misses = [
+        f"{r.case.template_id}/{r.case.piece}: got {r.detail}, expected "
+        f"tabs=({r.case.tabs_x},{r.case.tabs_y}) rot={r.case.rot} "
+        f"rc=({r.case.row},{r.case.col})"
+        for r in singles_results
+        if r.status != "ok"
+    ]
+    n_ok = len(singles_results) - len(misses)
+    floor = _singles_floor(len(singles_results))
+    assert n_ok >= floor, (
+        f"singles ratchet broken: {n_ok}/{len(singles_results)} exact "
+        f"(frozen floor {floor}); misses: {misses}"
     )
-
-    assert payload.matches, f"no matches for {case.piece}"
-    top = payload.matches[0]
-    assert payload.tabs_x == case.tabs_x, f"tabs_x mismatch for {case.piece}"
-    assert payload.tabs_y == case.tabs_y, f"tabs_y mismatch for {case.piece}"
-    assert top.rot == case.rot, f"rotation mismatch for {case.piece}"
-    assert top.row == case.row, f"row mismatch for {case.piece}"
-    assert top.col == case.col, f"col mismatch for {case.piece}"
 
 
 @pytest.mark.e2e
-@pytest.mark.parametrize("grid_fn", list(MULTIPIECE["grids"].keys()))
-def test_multipiece_set_match(grid_fn: str):
-    info = MULTIPIECE["grids"][grid_fn]
-    spec = REGISTRY.get(MULTIPIECE["template_id"])
-    cfg = config_for(MULTIPIECE["template_id"])
-    grid_path = os.path.join(os.fspath(spec.piece_dirs[0]), grid_fn)
-    grid_bgr = load_bgr(grid_path)
-    template = prepare_template(
-        load_bgr(os.fspath(spec.template_path)), cfg, rotation=spec.default_rotation
-    )
+def test_multipiece_grids_pass(multipiece_results):
+    for r in multipiece_results:
+        assert r.status != "error", f"{r.grid} errored: {r.detail}"
+        # GridResult.status encodes detected==expected + per-grid set-match
+        # minimum + the tab floor on tab-checked grids.
+        assert r.status == "ok", (
+            f"{r.grid}: detected={r.detected}/{r.expected_count} "
+            f"set-match={r.correct} (min {r.minimum}) "
+            f"tabs={r.tab_correct} (min {r.tab_minimum})"
+        )
 
-    # Template prepared once; crop+solve is owned by iter_multipiece_payloads.
-    placed: list[tuple[int, int]] = []
-    for _idx, _region, payload in iter_multipiece_payloads(grid_bgr, template, cfg):
-        assert payload.matches, "no match returned for a region"
-        top = payload.matches[0]
-        placed.append((top.row, top.col))
 
-    assert len(placed) == info["expected_count"], (
-        f"expected {info['expected_count']} pieces, solved {len(placed)}"
+@pytest.mark.e2e
+def test_total_correct_meets_ratchet(singles_results, multipiece_results):
+    if RECORD is None:
+        pytest.skip("no frozen baseline_gate.json yet (pre-adoption)")
+    total = sum(r.status == "ok" for r in singles_results) + sum(
+        r.correct for r in multipiece_results
     )
-    expected = [tuple(v) for v in info["expected_cells"].values()]
-    correct = set_match_count(placed, expected)
-    assert correct >= info["minimum_correct"], (
-        f"{grid_fn}: only {correct}/{info['expected_count']} set-matched "
-        f"(need {info['minimum_correct']})"
+    assert total >= RECORD["total_correct"], (
+        f"aggregate ratchet broken: total {total} < frozen {RECORD['total_correct']}"
     )

@@ -1,0 +1,9 @@
+{
+  "_comment": "Frozen aggregate ratchet (--freeze-baseline). The gate requires meeting or beating these counts \u2014 overall matches outrank subsets. Update only via a deliberate freeze of an accepted full gate-green run.",
+  "total_correct": 71,
+  "singles_correct": 19,
+  "multipiece_correct": {
+    "many_pieces.jpg": 25,
+    "difficult_multipiece.jpg": 27
+  }
+}

@@ -47,7 +47,7 @@ class Match:
 class MatchPayload:
     """Everything the UI/diagnostics need to render a solve.
 
-    ``*_field`` are the engine's correlation imagery (the committed crisp-binary
+    ``*_field`` are the engine's correlation imagery (the committed gray_ccoeff
     representation), replacing the legacy ``template_bin``/``piece_bin``. Viz
     treats them as opaque. ``matches`` is ranked best-first.
 

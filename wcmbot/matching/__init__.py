@@ -1,6 +1,6 @@
 """Matching engine: representation + correlation backend + search.
 
-The ``MatchEngine`` protocol ties the committed ``BinaryRepresentation``
+The ``MatchEngine`` protocol ties the committed ``GrayCCoeffRepresentation``
 (image -> field) to a ``CorrelationBackend`` (field, pattern -> score map)
 and the soft-prior search. An engine is constructed with the
 :class:`~wcmbot.payload.PreparedTemplate` it matches against (see
@@ -21,13 +21,13 @@ from ..config import MatcherConfig
 from ..normalize import PieceNorm
 from ..payload import Match, PreparedTemplate
 from .backend import CorrelationBackend, OpenCVBackend, TorchBackend, get_backend
-from .representation import BinaryRepresentation
+from .representation import GrayCCoeffRepresentation
 from .search import ClassicalEngine
 
 __all__ = [
     "MatchEngine",
     "ClassicalEngine",
-    "BinaryRepresentation",
+    "GrayCCoeffRepresentation",
     "CorrelationBackend",
     "OpenCVBackend",
     "TorchBackend",
@@ -81,7 +81,7 @@ def get_engine(cfg: MatcherConfig, template: PreparedTemplate) -> MatchEngine:
         return engine
     if cfg.engine == "classical":
         engine = ClassicalEngine(
-            BinaryRepresentation(),
+            GrayCCoeffRepresentation(),
             get_backend(cfg.backend, cfg.torch_device),
             template,
         )

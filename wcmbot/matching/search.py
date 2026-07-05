@@ -43,10 +43,10 @@ from ..imaging import resize, rotate_expand_matrix, rotate_quadrant, transform_p
 from ..normalize import PieceNorm
 from ..payload import Match, PreparedTemplate
 from .backend import CorrelationBackend
-from .representation import BinaryRepresentation
+from .representation import GrayCCoeffRepresentation
 
 # --- search internals (axis C is not a config axis; these are not knobs) --- #
-# Coarse-to-fine in scale: crisp correlation is sensitive to ~1% scale error
+# Coarse-to-fine in scale: the correlation is sensitive to ~1% scale error
 # (stripe phase drifts at the pattern edge), so a single sweep would need
 # 1%-granular steps over the whole window. Instead the coarse pass walks
 # cfg.scale_window in _SCALE_STEPS, and the best (rotation, tilt, scale)
@@ -114,7 +114,7 @@ def _tilt_pattern(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Rotate the (pattern, mask) by a small tilt, carrying the core point
     through the same affine. Interpolation softening is undone by the
-    representation's ``finalize`` (e.g. binary re-threshold)."""
+    representation's ``finalize`` (e.g. re-centring the masked mean)."""
     if tilt == 0.0:
         return pattern, mask, core
     matrix, (nw, nh) = rotate_expand_matrix(pattern.shape[:2], tilt)
@@ -168,7 +168,7 @@ class ClassicalEngine:
 
     def __init__(
         self,
-        representation: BinaryRepresentation,
+        representation: GrayCCoeffRepresentation,
         backend: CorrelationBackend,
         template: PreparedTemplate,
     ) -> None:

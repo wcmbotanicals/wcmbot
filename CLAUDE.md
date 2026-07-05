@@ -15,35 +15,39 @@ occupies in a known puzzle **template** image. It is a *match-piece-to-template 
   `media/templates/templates.json`). Pieces live under `media/pieces/<template_id>/`.
 - Deployment targets: **HuggingFace Spaces (CPU)** must work; **local GPU** optional.
 
-## ⚠️ Current status: mid-rebuild (Waves 0–2 done; Wave 3 app/CLI next)
+## ⚠️ Current status: mid-rebuild (Waves 0–2 + 2.5 phases 0–3 done; Wave 3 app/CLI next)
 
 The legacy code decayed (`old/wcmbot/matcher.py` ≈ 5072 lines; `old/app.py` ≈ 1919 lines),
 so we are doing a **ground-up rebuild** on branch `rebuild`. **Before writing rebuild
 code, read `reimplementation_plan.md` end-to-end** — it is the source of truth for
 architecture and decisions. Legacy code lives in `old/` (reference only, not run). The
-matching core is rebuilt and gate-green: the Wave-2 bake-off adopted **turning-angle
-front-end × crisp-binary representation × soft grid prior × contour separation** and the
-losing code is deleted.
+matching core is rebuilt and gate-green: **turning-angle front-end × gray_ccoeff
+representation × soft grid prior × contour separation** (axis B switched from crisp
+binary in Wave 2.5 when the gate went aggregate-first; losers deleted). Wave 2.5
+phases 4–6 remain: piece_2 forensics, coarse-pyramid+ROI speed, torch field cache.
 
 ## The ground-truth gate (never regress this)
 
 Correctness is defined by the ground-truth cases in `eval/data/` (ported from the legacy
 `old/tests/test_matcher_functional.py`), enforced by `tests/test_functional.py` +
-`eval/harness.py`. Any change must meet or beat:
+`eval/harness.py`. The hard gate is the **aggregate ratchet** (user decision, Wave 2.5 —
+overall matches outrank subsets):
 
-- **20 single pieces** (14 `sample_puzzle` + 6 `grass_puzzle`): exact `(tabs_x, tabs_y,
-  rot, row, col)` — `eval/data/singles.csv`.
-- **2 multipiece grids**: `many_pieces.jpg` (25) and `difficult_multipiece.jpg` (28), each
-  ≥ 24 correct, scored by **set-match** of placed→expected cells — `eval/data/multipiece_expected.json`.
-- **Tab inference**: floor ≥ 12/25 (`minimum_tab_correct`, enforced in the gate verdict);
-  goal ~80% — **achieved in Wave 2** (`--tabs-only`: 45/45).
-- **Baseline anchor** vs `eval/baseline.csv`: frozen from a gate-green run of the adopted
-  Wave-2 combo (`--freeze-baseline`; refuses unless all singles pass), so the comparison
-  is like-for-like. Legacy scores live in `eval/baseline_legacy.csv` (history only — the
-  legacy "binary" was two imageries and partially fallback-derived; anchors nothing).
+- **Total correct over 73 cases** — 20 singles exact `(tabs_x, tabs_y, rot, row, col)`
+  (`eval/data/singles.csv`) + set-match on 2 multipiece grids (25 + 28 pieces,
+  `eval/data/multipiece_expected.json`) — must meet or beat the frozen
+  `eval/baseline_gate.json` record (**71** = 19 + 25 + 27 at the gray_ccoeff adoption).
+  Fixing three and breaking one passes; net regressions fail. Failing cases are named
+  (current known-miss: `piece_2`, a clean-template near-tie — see the plan doc).
+- **Per-grid floors (absolute)**: each grid ≥ 24 set-matched; tab floor ≥ 12/25 on the
+  tab-checked grid (goal ~80% — achieved in Wave 2, `--tabs-only`: 45/45).
+- **Baseline anchor** vs `eval/baseline.csv` per-piece scores (`--freeze-baseline`:
+  full clean runs only, meet-or-beat; anchor warns at freeze across combo changes;
+  auto-skipped under `--jitter`). Legacy scores live in `eval/baseline_legacy.csv`
+  (history only — anchors nothing).
 
-Priority: **accuracy first, speed reasonable.** Multipiece set-match sits near its floor
-(24/25, 25/28 vs min 24) and singles margins are thin on piece_3 (~0.011) — watch both.
+Priority: **overall matches first, speed reasonable** (reported every run, not gated).
+Thinnest margins: piece_3 ~.0040, piece_5 ~.0041 (gray CCOEFF scale) — watch them.
 
 ## Rebuild principles (from the user)
 

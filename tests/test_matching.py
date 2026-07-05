@@ -17,7 +17,7 @@ from wcmbot.geometry import register_grid
 from wcmbot.imaging import rotate_quadrant
 from wcmbot.matching import ClassicalEngine, get_engine
 from wcmbot.matching.backend import OpenCVBackend, TorchBackend, get_backend
-from wcmbot.matching.representation import BinaryRepresentation
+from wcmbot.matching.representation import GrayCCoeffRepresentation
 from wcmbot.matching.search import _proximity_map, _rotate_point_quadrant, _score_soft
 from wcmbot.normalize import PieceNorm
 from wcmbot.payload import PreparedTemplate
@@ -118,7 +118,7 @@ def test_torch_backend_absent_raises_clear_error():
 # representation
 # --------------------------------------------------------------------------- #
 def test_representation_shapes_and_masking():
-    rep = BinaryRepresentation()
+    rep = GrayCCoeffRepresentation()
     template = _template_rgb()
     field = rep.template_field(template)
     assert field.dtype == np.float32
@@ -131,7 +131,8 @@ def test_representation_shapes_and_masking():
     assert pattern.shape == (CELL, CELL)
     final = rep.finalize(pattern, mask_f)
     assert final.dtype == np.float32
-    assert set(np.unique(final)) <= {0.0, 255.0}  # crisp: hard 0/255 only
+    # masked TM_CCOEFF: zero-mean under the mask, zero outside it
+    assert float((final * mask_f).sum()) == pytest.approx(0.0, abs=1e-2)
     assert float(np.abs(final[0]).sum()) == 0.0  # masked-out rows stay zero
 
 

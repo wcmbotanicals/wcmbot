@@ -16,25 +16,29 @@ results**. Legacy code lives in `old/` (reference only, never run).
 ## Non-negotiable gate (ground truth — frozen, never altered)
 
 Enforced by `python -m eval.harness` (exit 0 = pass) and `tests/test_functional.py`
-(xfail until Wave 2 wires the pipeline). The hard gate is **correctness,
-semantics-free** — ground-truth positions never change; `minimum_*` values in
-`eval/data/` are gate thresholds, not ground truth:
+(aggregate-shaped since Wave 2.5). Ground-truth positions never change;
+`minimum_*`/ratchet values are gate *thresholds*, not ground truth. The hard
+gate (user re-spec, Wave 2.5) is the **aggregate ratchet** — overall matches
+outrank subsets:
 
-- **Singles (20):** exact `(tabs_x, tabs_y, rot, row, col)` — `eval/data/singles.csv`.
-- **Multipiece (2 grids, set-match):** `many_pieces.jpg` (25) and
-  `difficult_multipiece.jpg` (28), each ≥ 24 correct by 1:1 set-match of placed →
-  expected cells — `eval/data/multipiece_expected.json`.
-- **Tab floor:** ≥ 12/25 on the tab-checked grid (`minimum_tab_correct`, part of the
-  gate verdict). **Goal: ~80%** — the user-flagged weak point.
-- **Baseline anchor:** absolute per-piece score vs `eval/baseline.csv`, which is
-  frozen from a gate-green run of the **adopted combo** (`--freeze-baseline`;
-  refuses unless all singles pass) — like-for-like by construction, catching
-  silent match-quality drops. The legacy-matcher scores live on as
-  `eval/baseline_legacy.csv` (history only, never loaded: the legacy "binary" was
-  two imageries and several grass values came from its fallback path). The
-  top1-top2 **margin** is reported per piece as the confidence signal.
+- **Total correct (73 cases):** singles exact (20, `eval/data/singles.csv`) +
+  multipiece set-match (25 + 28, `eval/data/multipiece_expected.json`) must
+  meet or beat the frozen `eval/baseline_gate.json` record — **71** at the
+  gray_ccoeff adoption (19 + 25 + 27). A change fixing three cases and breaking
+  one passes; any net regression fails. Failing cases are named in the report,
+  never hidden (current known-miss: `piece_2` — see Open risks/forensics).
+- **Per-grid floors (kept absolute):** each grid ≥ 24 correct by 1:1 set-match
+  of placed → expected cells; tab floor ≥ 12/25 on the tab-checked grid
+  (`minimum_tab_correct`; the ~80% goal was achieved in Wave 2 — 45/45).
+- **Baseline anchor:** absolute per-piece score vs `eval/baseline.csv`, frozen
+  by `--freeze-baseline` (full clean runs only — no `--singles`/`--jitter`/
+  `--override`; must meet-or-beat the ratchet; anchor regressions *warn* at
+  freeze, expected across a combo change and alarming otherwise). Skipped
+  under `--jitter` (shifted content moves every score by construction). The
+  legacy-matcher scores live on as `eval/baseline_legacy.csv` (history only).
+  The top1-top2 **margin** is reported per piece as the confidence signal.
 
-Priority: **accuracy first; speed reasonable** (reported, not gated).
+Priority: **overall matches first; speed reasonable** (reported per run, not gated).
 
 ## Decisions (from requirements grilling)
 
@@ -160,11 +164,13 @@ understanding of why, and (iii) a validated **intrinsic** per-piece selector. Th
 bake-off is a *dev-time* selector (the harness picks what ships; losers are
 deleted) — that is method selection, not a shipped oracle.
 
-## The bake-off (Wave 2 — RESOLVED; one combo shipped, losers deleted)
+## The bake-off (Wave 2 — RESOLVED; axis B re-resolved in Wave 2.5)
 
-The shipped combo: **`turning_angle` front-end × crisp-`binary` representation ×
+The shipped combo: **`turning_angle` front-end × `gray_ccoeff` representation ×
 `soft` grid prior (weight 0.06) × external-contour multipiece separation ×
-OpenCV backend** (Torch kept as the parity-checked optional GPU speed path).
+OpenCV backend** (Torch kept as the parity-checked optional GPU seam). Axis B
+was re-measured and switched in Wave 2.5 when the gate's headline metric became
+the aggregate (user decision) — see the B row below and Progress.
 
 Measured verdicts (2026-06-11/12; full-gate = singles exact + multipiece
 set-match + tab floor; jitter = `--jitter PX` template shift):
@@ -172,7 +178,7 @@ set-match + tab floor; jitter = `--jitter PX` template shift):
 | Axis | Winner | Losers (deleted) — why |
 |---|---|---|
 | A normalizer | `turning_angle` (45/45 real-piece tabs) | `harris_rect`: 9/45 — Harris on a binary mask fires on tab/hole shoulders as readily as core corners. |
-| B representation | crisp `binary` (20/20 singles; 24/25 + 25/28 multi) | `gray_ccoeff`: 19/20 singles (piece_2, margin .0009) though *stronger on multipiece* (25/25 + 27/28 — first re-measure candidate if multipiece robustness ever outranks singles exactness); `edge`: 6/20. |
+| B representation | **`gray_ccoeff`** — re-adopted Wave 2.5 under the aggregate gate + faithful prior: **71/73** (19/20 singles; 25/25 + 27/28 multi; 20/20 @ 2px AND 4px jitter) | crisp `binary` (the Wave-2 pick, when all-singles-exact was the hard gate): 69/73 — 20/20 singles but 24/25 + 25/28, sitting ON the per-grid floor; `edge`: 6/20. gray's known-miss piece_2 loses to rot=270 (6,29) by .0028 clean yet places correctly under both jitters (forensics: Wave 2.5 phase 4). |
 | D grid scoring | `soft` (20/20 clean, 20/20 @2px, 20/20 @4px at weight .06) | `cells`: 4/20 (samples off-peak); `cell_window`: 19/20 singles AND fails both multipiece grids (21/25, 23/28 < 24) + strictly worse under jitter; `none`: 19/20 (piece_3 ties without the prior). |
 | sep. method | `contours` (25/25 + 28/28 regions) | `watershed`: 17/28 regions on the crowded grid (distance peaks merge neighbours — a detection ceiling below the 24 minimum). |
 | soft weight | **0.06** | swept {0, .015, .03, .06, .12}: 0/.015 fail piece_3; .03 (the legacy value) passes clean but drops piece_3 at 4px jitter; .12 overweights (drags toward shifted centres, fails grass_piece_3 @4px). 0.06 alone passes everything with the widest worst-case margin. |
@@ -209,6 +215,12 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   contours-vs-watershed, grass seg-mode check), ONE combo adopted and all
   losers deleted, engine cache added, baseline re-frozen under the adopted
   combo, functional tests fully live. See "The bake-off" table + Progress.
+- **2.5 — Sweeping review follow-ups (speed + gate re-spec + axis-B switch):
+  phases 0–3 DONE** — harness instrumentation; threaded search (bit-identical,
+  ~4.7×/6.6×); faithful full-map soft prior; aggregate-ratchet gate (user
+  re-spec) + `gray_ccoeff` adoption (71/73) + re-freeze. Remaining: phase 4
+  piece_2 forensics, phase 5 coarse-pyramid+ROI speed, phase 6 torch field
+  cache. See Progress.
 - **3 — App & CLI:** `app/` (typed state kills the 127-tuple; ad banners in
   `views.py`), `cli/export_grid.py`, rewrite pyproject/docs/Dockerfile
   (vismatch dropped; rembg/torch optional extras, import-safe on HF CPU).
@@ -218,28 +230,35 @@ refine × coarse-to-fine scale refine around the front-end estimate.
 
 ## Verification
 
-- `python -m eval.harness` — full gate (singles exact, multipiece set-match + tab
-  floor, baseline anchor); `--singles` fast subset; `--override key=value`
-  (repeatable) + `--json` for sweeps; `--jitter PX` registration stress;
-  `--tabs-only` for segment→normalize tab accuracy on real pieces (no matching
-  pipeline needed); `--freeze-baseline` to re-anchor after an accepted change.
+- `python -m eval.harness` — full gate (aggregate ratchet + per-grid minima +
+  tab floor + baseline anchor); `--singles` fast subset (ratchets on the
+  singles component); `--override key=value` (repeatable) + `--json` (one
+  parseable document incl. the gate verdict) for sweeps; `--jitter PX`
+  registration stress (anchor auto-skipped); `--tabs-only` for
+  segment→normalize tab accuracy on real pieces (no matching pipeline needed);
+  `--freeze-baseline` to re-anchor after an accepted change (full clean runs
+  only; meet-or-beat).
 - `pytest` — contract pins + the live functional gate (`-m e2e` subset).
 - `ruff format && ruff check`.
 - App smoke (Wave 3+): `python -m wcmbot.app.main`, Playwright upload test.
 
 ## Open risks
 
-- **Singles margins remain thin on the hard cases** even under the adopted
-  combo (piece_3 worst at ~0.011 clean / ~0.009 @4px jitter; its all-tab maze
-  print is self-similar). They pass with the measured-best weight, but any
-  future algorithm change must watch these margins, not just pass/fail.
-- **Multipiece set-match sits near its floor** (24/25 and 25/28 vs minimum 24)
-  — the binary representation's weak spot (gray_ccoeff measured 25/25 + 27/28
-  but loses a single; see the bake-off table). No headroom for regressions on
-  the difficult grid.
-- Per-piece runtime is ~2–4 s (tilt + fine scale pass ≈ 6× a single sweep) —
-  accepted for accuracy-first; a multipiece grid runs ~90–110 s. Report in the
-  app UX (Wave 3), don't silently spin.
+- **piece_2 is the known-miss** under the adopted gray_ccoeff (clean template:
+  loses to a rot=270 impostor at (6,29) by .0028; places CORRECTLY under both
+  2 px and 4 px jitter with margins .0018/.0065 — a razor-thin registration-
+  sensitive tie). Wave 2.5 phase 4 owes it a root-cause; do not "fix" it by
+  weight-twiddling.
+- **Singles margins remain thin on the hard cases** (gray scale: piece_3
+  .0040, piece_5 .0041 are the thinnest passing; magnitudes are CCOEFF-scale
+  ~0.19–0.26, not comparable to the old binary numbers). Any future change
+  must watch these margins, not just pass/fail.
+- Multipiece now has headroom (25/25 + 27/28 vs floors 24) — the switch's
+  main win; the difficult grid still misses one.
+- Per-piece runtime is ~1.5 s (threaded search; was ~5.4–6.2 s serial); a
+  multipiece grid runs ~16–23 s. The phase-5 coarse-pyramid+ROI targets
+  sub-second pieces. Report elapsed time in the app UX (Wave 3), don't
+  silently spin.
 - rembg/torch extras must import-degrade gracefully (HF CPU) — Wave 3 packaging.
 - Multipiece `expected_tabs` are keyed by 1-based region index; the gate and
   `--tabs-only` use the same (cosmetic) ordering — if region ordering ever
@@ -362,3 +381,42 @@ holds 20/20 under 4px registration jitter). Loser code deleted across
 `get_engine` memoizes per (template, cfg) (weak-keyed; the engine holds
 grid+field, never the template, to keep entries collectable); functional
 tests' xfail scaffolding removed; baseline re-frozen via `--freeze-baseline`.
+
+**Wave 2.5 — sweeping-review follow-ups (phases 0–3 shipped, 2026-07-02).**
+A profiled review found the rebuild had dropped the legacy speed machinery
+(threading, coarse pyramid, ROI refine): ~5.4–6.2 s/piece, ~93% in 102
+full-res matchTemplates + per-eval argpartition. Mid-review the user re-set
+the gate's headline metric to the **aggregate** and directed the axis-B
+switch. Phases (one gate-green commit each):
+
+- *Phase 0 — instrumentation:* singles runtime printed (mean/p95/total);
+  `--json` emits ONE parseable document incl. the extracted `_gate_verdict`;
+  pytest config unified into pyproject; orphaned `multipiece_baseline.csv`
+  deleted.
+- *Phase 1 — threading (bit-identical):* the 72+30 evals run on a
+  ThreadPoolExecutor (cv2 releases the GIL; TM_CCORR_NORMED is internally
+  single-threaded — measured); submission-order collection + pre-populated
+  (rot,tilt) cache keep results byte-identical (full-gate `--json` diff +
+  unit pin). Duplicate per-piece `piece_pattern` hoisted (engine `search` now
+  takes its own imagery). 6.2→1.33 s/piece, grids 94/99→14/15 s.
+- *Phase 2 — faithful prior:* `_score_soft` had applied the grid prior only
+  to the raw-correlation top-12 (a live approximation at margin scale); the
+  prior is now a vectorized full-map field (`_proximity_map`, bit-matching
+  the scalar formula — unit-pinned) and top-k is taken on the combined map.
+  Clean gate: every top-1 score identical; two runner-up margins tightened
+  (honest now, optimistic before).
+- *Phase 3 — aggregate gate + gray_ccoeff:* re-measured both representations
+  under the faithful prior (tmp driver, package untouched until the verdict):
+  gray_ccoeff **71/73** (19 + 25/25 + 27/28; 20/20 @ both jitters) vs binary
+  69/73 (20 + 24 + 25). Adopted gray_ccoeff, deleted binary (recover:
+  `e2f1701`). Gate re-specced to the ratchet (`baseline_gate.json`; freeze =
+  full clean runs, meet-or-beat, anchor warns not refuses across combo
+  changes; anchor auto-skipped under `--jitter`); `test_functional.py`
+  reshaped to three aggregate tests (user request — a known-miss single must
+  not redden the suite); baseline + record re-frozen (total 71).
+
+*Wave 2.5 discoveries:* (1) gray margins on grass are 2–3× binary's — the
+switch bought multipiece headroom AND confidence; (2) piece_2's miss is a
+clean-template-only near-tie (correct under jitter) — forensics owed in
+phase 4; (3) the harness `--json`/runtime instrumentation paid for itself
+immediately (the bit-identity proof and this table came straight from it).

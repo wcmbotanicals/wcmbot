@@ -10,14 +10,21 @@ Runs every frozen ground-truth case against the **new** public API and reports:
     anchor (see _report_singles)
   * runtime
 
-``baseline.csv`` is frozen from a gate-green run of the **adopted Wave-2
-combo** (regenerate deliberately via ``--freeze-baseline`` after an accepted
-algorithm change — it refuses unless every single passes). The original
-legacy-matcher scores live on as ``baseline_legacy.csv`` (history only, not
-loaded: the legacy "binary" mixed two imageries and several grass values came
-from its low-score fallback path, so its magnitudes anchor nothing). Ground-
-truth positions are sacred and must never be altered; ``minimum_*`` values are
-gate *thresholds*, not ground truth.
+The hard gate (user decision, Wave 2.5) is the **aggregate ratchet**: total
+correct over all gate cases — singles exact + multipiece set-match — must
+meet or beat the frozen ``baseline_gate.json`` record ("overall matches
+outrank subsets"), alongside the per-grid multipiece minima + tab floor and
+the per-piece score anchor. Failing cases are named, never hidden.
+
+``baseline.csv`` + ``baseline_gate.json`` are frozen from a gate-green FULL
+run of the adopted combo (regenerate deliberately via ``--freeze-baseline``;
+it refuses sweeps/stress runs and any run that does not meet the ratchet).
+The original legacy-matcher scores live on as ``baseline_legacy.csv``
+(history only, not loaded: the legacy "binary" mixed two imageries and
+several grass values came from its low-score fallback path, so its
+magnitudes anchor nothing). Ground-truth positions are sacred and must never
+be altered; ``minimum_*``/ratchet values are gate *thresholds*, not ground
+truth.
 
 The runners are **sweepable**: every runner takes an ``overrides`` dict
 layered onto each template's registry config via ``templates.config_for_spec``
@@ -57,6 +64,7 @@ from wcmbot.templates import config_for_spec, load_template_registry
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
 BASELINE_CSV = HERE / "baseline.csv"
+GATE_RECORD_JSON = HERE / "baseline_gate.json"
 SCORE_EPSILON = 0.01  # tolerance for the baseline anchor (see _report_singles)
 
 REGISTRY = load_template_registry()
@@ -105,6 +113,18 @@ def load_baseline() -> dict[tuple[str, str], float]:
         for r in csv.DictReader(f):
             out[(r["template_id"], r["piece"])] = float(r["score"])
     return out
+
+
+def load_gate_record() -> dict | None:
+    """The frozen aggregate ratchet (written by ``--freeze-baseline``):
+    ``total_correct`` over ALL gate cases (singles + multipiece set-match)
+    and its ``singles_correct`` component. The gate requires meeting or
+    beating these — "overall matches outrank subsets": a change that fixes
+    three cases and breaks one passes; any net regression fails. ``None``
+    (not yet frozen) falls back to all-singles-exact strictness."""
+    if not GATE_RECORD_JSON.exists():
+        return None
+    return json.loads(GATE_RECORD_JSON.read_text())
 
 
 def load_multipiece_expected() -> dict:
@@ -389,13 +409,18 @@ def _gate_verdict(
     singles: list[SingleResult],
     multi: list[GridResult],
     baseline: dict[tuple[str, str], float],
+    record: dict | None,
 ) -> dict:
     """The gate verdict as pure data (shared by the human report and --json).
 
-    The hard gate is CORRECTNESS (semantics-free): all singles exact +
-    multipiece set-match + the tab floor on tab-checked grids. The baseline
-    anchor guards against silent match-quality drops on top; the top1-top2
-    margin is reported per piece as the confidence signal.
+    The hard gate is CORRECTNESS as an **aggregate ratchet** (user decision,
+    Wave 2.5): ``total_correct`` over all gate cases (singles exact +
+    multipiece set-match) must meet or beat the frozen record, alongside the
+    per-grid multipiece minima + tab floor. Singles-only runs ratchet on the
+    singles component alone. Before any record is frozen the gate falls back
+    to all-singles-exact. The baseline anchor guards against silent
+    match-quality drops on top; the top1-top2 margin is reported per piece
+    as the confidence signal; failing cases are named in the report.
     """
     n_ok = sum(r.status == "ok" for r in singles)
     n_err = sum(r.status == "error" for r in singles)
@@ -404,17 +429,25 @@ def _gate_verdict(
         for r in singles
         if _anchor_regressed(r, baseline.get((r.case.template_id, r.case.piece)))
     ]
-    gate_singles = n_ok == len(singles)
+    singles_floor = record["singles_correct"] if record else len(singles)
+    gate_singles = n_ok >= singles_floor
     multi_all_pass = all(r.status == "ok" for r in multi)
     errors = bool(n_err) or any(r.status == "error" for r in multi)
-    passed = gate_singles and multi_all_pass and not anchor_regressions
+    total = n_ok + sum(r.correct for r in multi) if multi else None
+    total_floor = record["total_correct"] if (record and multi) else None
+    gate_total = total_floor is None or total >= total_floor
+    passed = gate_singles and multi_all_pass and gate_total and not anchor_regressions
     return {
         "singles_exact": n_ok,
         "singles_total": len(singles),
+        "singles_floor": singles_floor,
         "singles_tabs_ok": sum(bool(r.tabs_ok) for r in singles),
+        "total_correct": total,
+        "total_floor": total_floor,
         "anchor_regressions": anchor_regressions,
         "gate_singles": gate_singles,
         "gate_multipiece": multi_all_pass,
+        "gate_total": gate_total,
         "errors": errors,
         "passed": passed and not errors,
     }
@@ -541,8 +574,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--freeze-baseline",
         action="store_true",
-        help="write eval/baseline.csv from this run's singles scores — refused "
-        "unless every single passes (anchor a new accepted combo deliberately)",
+        help="write eval/baseline.csv + baseline_gate.json from this run — "
+        "full runs only, and refused unless the gate passes (meet-or-beat "
+        "the ratchet); anchors a new accepted combo deliberately",
     )
     ap.add_argument(
         "--override",
@@ -578,10 +612,14 @@ def main(argv: list[str] | None = None) -> int:
         # Diagnostic mode (pre-gate): fail only on hard errors, not accuracy.
         return 2 if any(r.detail for r in tabs) else 0
 
-    baseline = load_baseline()
+    # Under --jitter the template content is shifted, so absolute scores drop
+    # by construction — the anchor would only compare apples to moved apples.
+    # The jitter stress is about exactness counts, not score magnitudes.
+    baseline = {} if args.jitter else load_baseline()
+    record = load_gate_record()
     singles = run_singles(overrides, jitter_px=args.jitter)
     multi = [] if args.singles else run_multipiece(overrides)
-    verdict = _gate_verdict(singles, multi, baseline)
+    verdict = _gate_verdict(singles, multi, baseline, record)
 
     if args.json:
         # One parseable JSON document on stdout, nothing else (notices below
@@ -598,7 +636,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
     else:
-        if not baseline:
+        if not baseline and not args.jitter:
             print("WARNING: no baseline.csv found — anchor check disabled.")
         _report_singles(singles, baseline)
         if not args.singles:
@@ -610,14 +648,25 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             print(
-                f"  singles (exact): {'PASS' if verdict['gate_singles'] else 'FAIL'} "
-                f"({verdict['singles_exact']}/{verdict['singles_total']})"
+                f"  singles: {'PASS' if verdict['gate_singles'] else 'FAIL'} "
+                f"({verdict['singles_exact']}/{verdict['singles_total']} exact, "
+                f"ratchet >= {verdict['singles_floor']})"
             )
             print(
-                f"  multipiece (set-match + tab floor): "
+                f"  multipiece (per-grid min + tab floor): "
                 f"{'PASS' if verdict['gate_multipiece'] else 'FAIL'}"
             )
-            if verdict["anchor_regressions"]:
+            if verdict["total_correct"] is not None:
+                floor = verdict["total_floor"]
+                floor_str = f"ratchet >= {floor}" if floor is not None else "no record"
+                print(
+                    f"  total correct (aggregate): "
+                    f"{'PASS' if verdict['gate_total'] else 'FAIL'} "
+                    f"({verdict['total_correct']}, {floor_str})"
+                )
+            if args.jitter:
+                print("  baseline anchor: SKIPPED (--jitter shifts all scores)")
+            elif verdict["anchor_regressions"]:
                 print(
                     f"  baseline anchor: FAIL "
                     f"({len(verdict['anchor_regressions'])} regressed)"
@@ -630,16 +679,63 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.freeze_baseline:
-        if not verdict["gate_singles"]:
-            print("--freeze-baseline REFUSED: not all singles passed.", file=sys.stderr)
+        # Freezing re-anchors the ratchet + score anchor: deliberate, full-run
+        # only, and meet-or-beat — never from a sweep/stress configuration.
+        # The refusal conditions are the representation-independent hard ones;
+        # the score anchor is what the freeze REWRITES (across an adopted
+        # combo change the old magnitudes are not like-for-like), so anchor
+        # regressions warn rather than refuse.
+        refusal = None
+        if args.singles or args.jitter or overrides:
+            refusal = "full run required (no --singles/--jitter/--override)"
+        elif not verdict["gate_multipiece"]:
+            refusal = "multipiece minima/tab floor not met"
+        elif not verdict["gate_total"]:
+            refusal = (
+                f"total {verdict['total_correct']} below the frozen ratchet "
+                f"{verdict['total_floor']} (meet-or-beat)"
+            )
+        if refusal:
+            print(f"--freeze-baseline REFUSED: {refusal}.", file=sys.stderr)
             return 1
+        if verdict["anchor_regressions"]:
+            print(
+                "freeze note: score anchor rewritten despite regressions vs "
+                f"the OLD baseline ({', '.join(verdict['anchor_regressions'])}) "
+                "— expected when adopting a new combo, alarming otherwise.",
+                file=sys.stderr,
+            )
         with open(BASELINE_CSV, "w", newline="") as f:
             writer = csv.writer(f)
-            writer.writerow(["template_id", "piece", "score"])
+            writer.writerow(["template_id", "piece", "score", "correct"])
             for r in singles:
-                writer.writerow([r.case.template_id, r.case.piece, f"{r.score:.6f}"])
+                writer.writerow(
+                    [
+                        r.case.template_id,
+                        r.case.piece,
+                        f"{r.score:.6f}",
+                        int(r.status == "ok"),
+                    ]
+                )
+        GATE_RECORD_JSON.write_text(
+            json.dumps(
+                {
+                    "_comment": "Frozen aggregate ratchet (--freeze-baseline). "
+                    "The gate requires meeting or beating these counts — "
+                    "overall matches outrank subsets. Update only via a "
+                    "deliberate freeze of an accepted full gate-green run.",
+                    "total_correct": verdict["total_correct"],
+                    "singles_correct": verdict["singles_exact"],
+                    "multipiece_correct": {r.grid: r.correct for r in multi},
+                },
+                indent=2,
+            )
+            + "\n"
+        )
         print(
-            f"baseline frozen -> {BASELINE_CSV} ({len(singles)} rows)", file=sys.stderr
+            f"baseline frozen -> {BASELINE_CSV} ({len(singles)} rows) + "
+            f"{GATE_RECORD_JSON} (total {verdict['total_correct']})",
+            file=sys.stderr,
         )
         return 0
 

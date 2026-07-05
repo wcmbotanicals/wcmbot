@@ -7,9 +7,11 @@ search detail, not config.
 
 The Wave-2 bake-off is **resolved**: the harness measured the axes and ONE
 combo ships (losing code deleted, per the no-fallbacks directive) —
-**turning-angle normalizer × crisp-binary representation × soft grid prior ×
-external-contour multipiece separation**. The former ``normalizer`` /
-``representation`` / ``grid_scoring`` config axes are gone with their losers;
+**turning-angle normalizer × gray_ccoeff representation × soft grid prior ×
+external-contour multipiece separation** (representation re-adopted in Wave
+2.5 under the aggregate-first gate — see ``matching/representation.py``). The
+former ``normalizer`` / ``representation`` / ``grid_scoring`` config axes are
+gone with their losers;
 ``backend`` remains (a deployment choice — OpenCV is the CPU reference, Torch
 the optional GPU accelerator with parity-checked rankings), as does ``engine``
 (the future-AI seam).
