@@ -67,3 +67,12 @@ class GrayCCoeffRepresentation:
         weight = float(mask.sum())
         mean = float((pattern * mask).sum()) / weight if weight > 0 else 0.0
         return (pattern - mean) * mask
+
+    def coarse_field(self, field: np.ndarray, factor: float) -> np.ndarray:
+        """A pyramid level of the SAME imagery: INTER_AREA downscale of the
+        gray field. One representation, one operator chain — the piece side
+        at coarse scale is likewise just a smaller resize of the same gray
+        pattern, so both sides of the coarse correlation degrade alike."""
+        h, w = field.shape[:2]
+        size = (max(1, round(w * factor)), max(1, round(h * factor)))
+        return cv2.resize(field, size, interpolation=cv2.INTER_AREA)

@@ -216,11 +216,12 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   losers deleted, engine cache added, baseline re-frozen under the adopted
   combo, functional tests fully live. See "The bake-off" table + Progress.
 - **2.5 — Sweeping review follow-ups (speed + gate re-spec + axis-B switch):
-  phases 0–3 DONE** — harness instrumentation; threaded search (bit-identical,
-  ~4.7×/6.6×); faithful full-map soft prior; aggregate-ratchet gate (user
-  re-spec) + `gray_ccoeff` adoption (71/73) + re-freeze. Remaining: phase 4
-  piece_2 forensics, phase 5 coarse-pyramid+ROI speed, phase 6 torch field
-  cache. See Progress.
+  phases 0–5 DONE** — harness instrumentation; threaded search
+  (bit-identical); faithful full-map soft prior; aggregate-ratchet gate
+  (user re-spec) + `gray_ccoeff` adoption (71/73); piece_2/registration
+  forensics; unconditional coarse-pyramid+ROI search (0.82 s/piece, grids
+  ~4–5 s — from ~6 s/piece and ~90–110 s at wave start). Remaining: phase 6
+  torch field cache. See Progress.
 - **3 — App & CLI:** `app/` (typed state kills the 127-tuple; ad banners in
   `views.py`), `cli/export_grid.py`, rewrite pyproject/docs/Dockerfile
   (vismatch dropped; rembg/torch optional extras, import-safe on HF CPU).
@@ -267,10 +268,12 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   must watch these margins, not just pass/fail.
 - Multipiece now has headroom (25/25 + 27/28 vs floors 24) — the switch's
   main win; the difficult grid still misses one.
-- Per-piece runtime is ~1.5 s (threaded search; was ~5.4–6.2 s serial); a
-  multipiece grid runs ~16–23 s. The phase-5 coarse-pyramid+ROI targets
-  sub-second pieces. Report elapsed time in the app UX (Wave 3), don't
-  silently spin.
+- Per-piece runtime is **~0.8 s** (phase-5 pyramid; was ~5.4–6.2 s serial
+  pre-wave); a multipiece grid runs **~4–5 s** (was ~90–110 s). Note the
+  pyramid moved piece_2's flip point: it now also misses at 2 px jitter
+  (same rot-270 impostor; 4 px correct) — the razor tie wobbles either side
+  of the registration error, root cause unchanged. Report elapsed time in
+  the app UX (Wave 3), don't silently spin.
 - rembg/torch extras must import-degrade gracefully (HF CPU) — Wave 3 packaging.
 - Multipiece `expected_tabs` are keyed by 1-based region index; the gate and
   `--tabs-only` use the same (cosmetic) ordering — if region ordering ever
@@ -427,6 +430,18 @@ switch. Phases (one gate-green commit each):
   reshaped to three aggregate tests (user request — a known-miss single must
   not redden the suite); baseline + record re-frozen (total 71).
 
+- *Phase 5 — unconditional coarse pyramid + ROI refine:* the search is now
+  two-level — coarse localization over a 0.5× field (all rot × tilt × scale
+  combos), exactly the top-6 spatially-distinct (rot, location) candidates
+  ALWAYS refined at full res in ±16 px-padded ROIs (all tilts × a ±3%/7-step
+  scale ladder); no recovery branch. Constants harness-swept (verdicts in
+  the `search.py` constants block: ±4% ladder span hands impostors fluke
+  scales — piece_5 flips; coarse tilt-0-only loses difficult-grid region 5;
+  0.5/6/16 is the fastest all-green). **71/73 held**, jitter 2/4 ratchet-
+  green (piece_2's flip point moved to 2 px — see Open risks), baseline
+  re-frozen (grass_piece_2 −.011 accepted: ladder anchoring, placement
+  correct at margin .094). Singles **0.82 s mean** (was ~1.5 s), grids
+  **4.1/5.0 s** (was 16/23 s); ~7×/20× vs the wave start.
 - *Phase 4 — forensics (no code change; findings above in Open risks):*
   probed piece_2's top-5 provenance, per-piece registration residuals on all
   correct singles, a signed template-shift sweep, and the difficult grid's

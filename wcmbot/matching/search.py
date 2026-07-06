@@ -1,12 +1,16 @@
-"""Unified single-pass search + soft grid scoring.
+"""Pyramid search (coarse localize → full-res ROI refine) + soft grid scoring.
 
 With the front-end supplying deskew/scale/tabs deterministically, the search
-is small and single-pass: position × 4 cardinals × a small ± tilt refine ×
-a tight scale refine around the corner-derived estimate. The tilt refine is
-not a hedge — it covers *print-to-cut* rotation tolerance (the printed image
-sits rotated up to ~2° relative to the die-cut outline on real pieces),
-which contour-based deskew cannot observe by definition. **No recovery
-pass** (no-fallbacks directive).
+is a two-level pyramid with ONE unconditional path: a coarse pass correlates
+every (rotation × tilt-policy × scale) combo against a downscaled field to
+localize candidates, then exactly the top-K spatially-distinct (rot,
+location) candidates are ALWAYS refined at full resolution inside padded
+ROIs — all tilts × a fine scale ladder. There is **no recovery pass** and no
+score-conditioned branch (no-fallbacks directive): the legacy "coarse found
+nothing → full-res sweep" fallback is deliberately not replicated. The tilt
+refine is not a hedge — it covers *print-to-cut* rotation tolerance (the
+printed image sits rotated up to ~2° relative to the die-cut outline on real
+pieces), which contour-based deskew cannot observe by definition.
 
 Grid scoring is the **soft prior** (bake-off axis D winner): full-map
 candidates, score = correlation + ``cfg.grid_weight`` × centre-proximity,
@@ -46,17 +50,37 @@ from .backend import CorrelationBackend
 from .representation import GrayCCoeffRepresentation
 
 # --- search internals (axis C is not a config axis; these are not knobs) --- #
-# Coarse-to-fine in scale: the correlation is sensitive to ~1% scale error
-# (stripe phase drifts at the pattern edge), so a single sweep would need
-# 1%-granular steps over the whole window. Instead the coarse pass walks
-# cfg.scale_window in _SCALE_STEPS, and the best (rotation, tilt, scale)
-# combos are re-run at _FINE_STEPS within ±_FINE_SPAN of their coarse scale.
+# Two-level pyramid, UNCONDITIONAL (no recovery branch — the legacy
+# "coarse found nothing -> full-res sweep" fallback is deliberately not
+# replicated): every piece always runs the coarse localization over the
+# whole downscaled field, then always refines exactly the top-K spatially
+# distinct candidates in full-res ROIs. Coarse-to-fine in scale rides along:
+# the correlation is sensitive to ~1% scale error (stripe phase drifts at
+# the pattern edge), so the coarse pass walks cfg.scale_window in
+# _SCALE_STEPS and each refined candidate re-runs a _FINE_STEPS ladder
+# within ±_FINE_SPAN of its coarse scale.
+#
+# Constants harness-swept (Wave 2.5 phase 5; legacy 0.4/3/24 px were starting
+# references only). Sweep verdicts, full gate + watch margins:
+#   - ladder (0.04, 7)/(0.04, 9): piece_5 flips to an impostor by ~.0015 —
+#     the ±4% span hands impostors fluke scales. (0.03, 7) recovers it at
+#     margin .0047 (> its pre-pyramid .0041) while still covering the coarse
+#     step midpoint (±2%); (0.025, 9) equals it but narrows piece_3
+#     .0040→.0030 and costs 2 more evals per (cand, tilt).
+#   - coarse tilts: tilt-0-only loses difficult-grid region 5 (true home
+#     (21,9) never makes the coarse top-K — real print-to-cut tilt matters
+#     even at 0.5×; 26/28 < record 27). ALL tilts at coarse restores 71/73.
+#   - factor 0.5 vs 0.6 and K 6/8/12 and pad 16/24: no correctness change;
+#     0.5/6/16 is the fastest all-green.
 _SCALE_STEPS = 6
-_FINE_SPAN = 0.025  # ± fraction around the coarse best scale
-_FINE_STEPS = 5
-_REFINE_COMBOS = 6  # distinct (rot, tilt, scale) combos taken to the fine pass
+_FINE_SPAN = 0.03  # ± fraction around the coarse best scale
+_FINE_STEPS = 7
 _MIN_PATTERN_PX = 8  # degenerate-scale guard
-# Per-combo candidate count fed to the global top list (before dedup).
+_COARSE_FACTOR = 0.5  # coarse field downscale
+_COARSE_TOP_K = 6  # spatially-distinct (rot, location) candidates refined
+_ROI_PAD_PX = 16  # full-res refine window pad around the mapped coarse TL
+_COARSE_TILTS_ALL = True  # coarse sweeps all tilts (see sweep verdict above)
+# Per-combo candidate count fed to the selection/top list (before dedup).
 _COMBO_CANDIDATES = 12
 # Duplicate suppression: candidates whose core centres are closer than
 # max(_DEDUP_MIN_PX, _DEDUP_FRAC × pattern side) describe the same placement.
@@ -174,11 +198,27 @@ class ClassicalEngine:
     ) -> None:
         self.representation = representation
         self.backend = backend
-        # Keep only what search needs (grid + field), NOT the template itself:
+        # Keep only what search needs (grid + fields), NOT the template itself:
         # get_engine memoizes engines in a weak-keyed cache per template, and a
         # value->key strong reference would pin every entry forever.
         self.grid = template.grid
         self.field = representation.template_field(template.rgb)
+        # The coarse pyramid level + its grid, built once per engine. The
+        # coarse grid scales by the ACTUAL per-axis ratios (rounding-safe),
+        # so coarse proximity values (dimensionless) match full-res ones.
+        self.coarse_field = representation.coarse_field(self.field, _COARSE_FACTOR)
+        fh, fw = self.field.shape[:2]
+        ch, cw = self.coarse_field.shape[:2]
+        self._coarse_ratio = (cw / fw, ch / fh)
+        grid = template.grid
+        self.coarse_grid = GridRegistration(
+            cols=grid.cols,
+            rows=grid.rows,
+            cell_w=grid.cell_w * cw / fw,
+            cell_h=grid.cell_h * ch / fh,
+            origin_x=grid.origin_x * cw / fw,
+            origin_y=grid.origin_y * ch / fh,
+        )
 
     def piece_pattern(
         self, piece_rgb: np.ndarray, piece_mask: np.ndarray
@@ -219,68 +259,116 @@ class ClassicalEngine:
                 prepped[key] = _tilt_pattern(pat_r, mask_r, core_r, tilt)
             return prepped[key]
 
-        def _eval(rot: int, tilt: float, scales) -> list[tuple[Match, float]]:
+        def _eval_at(
+            field: np.ndarray,
+            grid_: GridRegistration,
+            offset: tuple[int, int],
+            size_ratio: tuple[float, float],
+            rot: int,
+            tilt: float,
+            scale: float,
+        ) -> list[tuple[Match, float]]:
+            """One (rot, tilt, scale) correlation against ``field`` (the whole
+            coarse level, or a full-res ROI view at ``offset``). ``scale`` is
+            always the FULL-RES scale; ``size_ratio`` maps it to the field's
+            pyramid level. Returned coordinates are global to ``field``'s
+            frame origin + offset."""
             pat_t, mask_t, core_t = _prep(rot, tilt)
             ph, pw = pat_t.shape[:2]
-            out: list[tuple[Match, float]] = []
-            for scale in scales:
-                ws, hs = int(round(pw * scale)), int(round(ph * scale))
-                if min(ws, hs) < _MIN_PATTERN_PX or ws >= fw or hs >= fh:
-                    continue
-                pat_s = resize(pat_t, (ws, hs))
-                mask_s = resize(mask_t, (ws, hs), interpolation=cv2.INTER_NEAREST)
-                finalized = self.representation.finalize(pat_s, mask_s)
-                res = self.backend.match(self.field, finalized)
-                core_off = (core_t[0] * ws / pw, core_t[1] * hs / ph)
-                matches = _score_soft(
-                    res, core_off, (ws, hs), int(rot), float(scale), grid, cfg
-                )
-                out.extend((m, float(tilt)) for m in matches)
-            return out
+            vh, vw = field.shape[:2]
+            ws = int(round(pw * scale * size_ratio[0]))
+            hs = int(round(ph * scale * size_ratio[1]))
+            if min(ws, hs) < _MIN_PATTERN_PX or ws > vw or hs > vh:
+                return []
+            pat_s = resize(pat_t, (ws, hs))
+            mask_s = resize(mask_t, (ws, hs), interpolation=cv2.INTER_NEAREST)
+            finalized = self.representation.finalize(pat_s, mask_s)
+            res = self.backend.match(field, finalized)
+            core_off = (core_t[0] * ws / pw, core_t[1] * hs / ph)
+            matches = _score_soft(
+                res, core_off, offset, (ws, hs), int(rot), float(scale), grid_, cfg
+            )
+            return [(m, float(tilt)) for m in matches]
 
         tilts = _tilt_angles(cfg)
+        coarse_tilts = tilts if _COARSE_TILTS_ALL else [0.0]
         for rot in cfg.rotations:
-            for tilt in tilts:
+            for tilt in tilts:  # refine sweeps all tilts; superset of coarse
                 _prep(rot, tilt)
 
+        # ---- coarse localization: whole downscaled field, every combo ---- #
+        rx, ry = self._coarse_ratio
         coarse_chunks = _run_parallel(
             [
-                (lambda r=rot, t=tilt, s=float(scale): _eval(r, t, [s]))
+                (
+                    lambda r=rot, t=tilt, s=float(scale): _eval_at(
+                        self.coarse_field, self.coarse_grid, (0, 0), (rx, ry), r, t, s
+                    )
+                )
                 for rot in cfg.rotations
-                for tilt in tilts
+                for tilt in coarse_tilts
                 for scale in coarse_scales
             ]
         )
-        candidates: list[tuple[Match, float]] = [
-            c for chunk in coarse_chunks for c in chunk
-        ]
+        coarse = [c for chunk in coarse_chunks for c in chunk]
 
-        # fine pass: re-run the best distinct (rot, tilt, scale) combos at a
-        # finer scale grid around their coarse optimum (coarse-to-fine; this
-        # runs for every piece — it is refinement, not a recovery fallback).
-        # Selection iterates a sorted SNAPSHOT of the coarse candidates, so
-        # collecting the tasks first and running them afterwards is identical
-        # to the serial extend-as-you-go loop.
-        seen: set[tuple[int, float, float]] = set()
-        fine_tasks: list = []
-        for match, tilt in sorted(candidates, key=lambda c: c[0].score, reverse=True):
-            if len(seen) == _REFINE_COMBOS:
+        # ---- select exactly the top-K spatially-distinct candidates ---- #
+        # Distinct on (rot, location): same-rot candidates within the dedup
+        # radius collapse to their best; different rots at one spot are kept
+        # (full-res scoring decides the rotation, never the coarse pass).
+        selected: list[Match] = []
+        for m, _tilt in sorted(coarse, key=lambda c: c[0].score, reverse=True):
+            if len(selected) == _COARSE_TOP_K:
                 break
-            key = (match.rot, tilt, match.scale)
-            if key in seen:
+            radius = max(
+                _DEDUP_MIN_PX * min(rx, ry),
+                _DEDUP_FRAC * min(m.br[0] - m.tl[0], m.br[1] - m.tl[1]),
+            )
+            if any(
+                s.rot == m.rot
+                and (s.center[0] - m.center[0]) ** 2 + (s.center[1] - m.center[1]) ** 2
+                <= radius * radius
+                for s in selected
+            ):
                 continue
-            seen.add(key)
-            fine = match.scale * np.linspace(
+            selected.append(m)
+
+        # ---- full-res refine: ALWAYS, per candidate x tilt x scale ladder
+        # (unconditional refinement, not a recovery fallback) ---- #
+        fine_tasks: list[Callable[[], list]] = []
+        for cand in selected:
+            tl_full = (cand.tl[0] / rx, cand.tl[1] / ry)
+            ladder = cand.scale * np.linspace(
                 1 - _FINE_SPAN, 1 + _FINE_SPAN, _FINE_STEPS
             )
-            fine_tasks.extend(
-                (lambda r=match.rot, t=tilt, s=float(scale): _eval(r, t, [s]))
-                for scale in fine
-            )
-        for chunk in _run_parallel(fine_tasks):
-            candidates.extend(chunk)
+            for tilt in tilts:
+                pat_t, _, _ = _prep(cand.rot, tilt)
+                ph, pw = pat_t.shape[:2]
+                ws_max = int(round(pw * float(ladder[-1])))
+                hs_max = int(round(ph * float(ladder[-1])))
+                x0 = max(0, int(round(tl_full[0])) - _ROI_PAD_PX)
+                y0 = max(0, int(round(tl_full[1])) - _ROI_PAD_PX)
+                x1 = min(fw, int(round(tl_full[0])) + ws_max + _ROI_PAD_PX)
+                y1 = min(fh, int(round(tl_full[1])) + hs_max + _ROI_PAD_PX)
+                if x1 <= x0 or y1 <= y0:
+                    continue
+                view = self.field[y0:y1, x0:x1]
+                fine_tasks.extend(
+                    (
+                        lambda v=view,
+                        ox=x0,
+                        oy=y0,
+                        r=cand.rot,
+                        t=tilt,
+                        s=float(scale): _eval_at(v, grid, (ox, oy), (1.0, 1.0), r, t, s)
+                    )
+                    for scale in ladder
+                )
+        fine = [c for chunk in _run_parallel(fine_tasks) for c in chunk]
 
-        top = _select_top([m for m, _ in candidates], cfg.top_match_count)
+        # The payload ranks FULL-RES matches only (coarse scores live at a
+        # different resolution and are never mixed into the result).
+        top = _select_top([m for m, _ in fine], cfg.top_match_count)
         _attach_contours(top, mask0)
         return top
 
@@ -316,6 +404,7 @@ def _make_match(
 def _score_soft(
     res: np.ndarray,
     core_off: tuple[float, float],
+    offset: tuple[int, int],
     size_wh: tuple[int, int],
     rot: int,
     scale: float,
@@ -324,15 +413,19 @@ def _score_soft(
 ) -> list[Match]:
     """Top candidates for one (rotation, scale) combo: peaks of the FULL
     combined map ``correlation + cfg.grid_weight × cell-centre proximity``,
-    snapped to the cell the piece core lands in.
+    snapped to the cell the piece core lands in. ``offset`` is the result
+    map's origin in its grid's frame (nonzero for full-res ROI views), so
+    the prior lattice and the returned coordinates are global — exact, no
+    approximation from windowing.
 
     The top-k is taken on the combined map — the declared scoring semantics.
     (Until Wave 2.5 the k peaks were selected by raw correlation and the
     prior added only to those k: a position within ``grid_weight`` of the
     raw peak but outside its top-k could never win, a live approximation at
     piece_3/piece_2 margin scale.)"""
+    shifted = (core_off[0] + offset[0], core_off[1] + offset[1])
     combined = res.astype(np.float64) + cfg.grid_weight * _proximity_map(
-        core_off, res.shape, grid
+        shifted, res.shape, grid
     )
     flat = combined.ravel()
     k = min(flat.size, _COMBO_CANDIDATES)
@@ -341,6 +434,8 @@ def _score_soft(
     out: list[Match] = []
     for pos in order:
         y0, x0 = divmod(int(pos), combined.shape[1])
+        x0 += offset[0]
+        y0 += offset[1]
         cx, cy = x0 + core_off[0], y0 + core_off[1]
         row, col = grid.px_to_cell(cx, cy)
         out.append(

@@ -136,6 +136,14 @@ def test_representation_shapes_and_masking():
     assert float(np.abs(final[0]).sum()) == 0.0  # masked-out rows stay zero
 
 
+def test_coarse_field_is_downscaled_same_imagery():
+    rep = GrayCCoeffRepresentation()
+    field = rep.template_field(_template_rgb())
+    coarse = rep.coarse_field(field, 0.5)
+    assert coarse.dtype == np.float32
+    assert coarse.shape == (field.shape[0] // 2, field.shape[1] // 2)
+
+
 # --------------------------------------------------------------------------- #
 # search
 # --------------------------------------------------------------------------- #
@@ -227,7 +235,7 @@ def test_score_soft_ranks_by_combined_map():
         res[y, x] = 0.49
     res[5, 5] = 0.48  # cell (1,1) centre, prox 1 -> combined 0.54: the winner
 
-    matches = _score_soft(res, (0.0, 0.0), (10, 10), 0, 1.0, grid, cfg)
+    matches = _score_soft(res, (0.0, 0.0), (0, 0), (10, 10), 0, 1.0, grid, cfg)
     top = matches[0]
     assert top.tl == (5, 5)
     assert (top.row, top.col) == (1, 1)
