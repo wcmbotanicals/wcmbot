@@ -216,12 +216,13 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   losers deleted, engine cache added, baseline re-frozen under the adopted
   combo, functional tests fully live. See "The bake-off" table + Progress.
 - **2.5 — Sweeping review follow-ups (speed + gate re-spec + axis-B switch):
-  phases 0–5 DONE** — harness instrumentation; threaded search
-  (bit-identical); faithful full-map soft prior; aggregate-ratchet gate
-  (user re-spec) + `gray_ccoeff` adoption (71/73); piece_2/registration
-  forensics; unconditional coarse-pyramid+ROI search (0.82 s/piece, grids
-  ~4–5 s — from ~6 s/piece and ~90–110 s at wave start). Remaining: phase 6
-  torch field cache. See Progress.
+  DONE** — harness instrumentation; threaded search (bit-identical);
+  faithful full-map soft prior; aggregate-ratchet gate (user re-spec) +
+  `gray_ccoeff` adoption (71/73); piece_2/registration forensics;
+  unconditional coarse-pyramid+ROI search (0.82 s/piece, grids ~4–5 s —
+  from ~6 s/piece and ~90–110 s at wave start); torch on-device field cache
+  (torch measured 2.5 s/piece on MPS — parity-checked seam, NOT a speed
+  path). See Progress.
 - **3 — App & CLI:** `app/` (typed state kills the 127-tuple; ad banners in
   `views.py`), `cli/export_grid.py`, rewrite pyproject/docs/Dockerfile
   (vismatch dropped; rembg/torch optional extras, import-safe on HF CPU).
@@ -442,6 +443,15 @@ switch. Phases (one gate-green commit each):
   re-frozen (grass_piece_2 −.011 accepted: ladder anchoring, placement
   correct at margin .094). Singles **0.82 s mean** (was ~1.5 s), grids
   **4.1/5.0 s** (was 16/23 s); ~7×/20× vs the wave start.
+- *Phase 6 — torch backend honesty:* device resolved once; the engine's two
+  whole fields (full + coarse) cached on-device per backend instance
+  (identity-keyed with a strong ref — aliasing-safe; ROI views below the
+  size threshold never enter, so the cache is bounded at 2). Measured with
+  the cache on MPS: 2.53 s/piece vs OpenCV-CPU's 0.82 s — the docstring now
+  states plainly that torch is the parity-checked GPU seam, not a speed
+  path; batching/pinned-memory deferred until a GPU deployment exists to
+  measure on. Parity + cache-identity unit tests added; `--override
+  backend=torch` singles run passes identically (19/20).
 - *Phase 4 — forensics (no code change; findings above in Open risks):*
   probed piece_2's top-5 provenance, per-piece registration residuals on all
   correct singles, a signed template-shift sweep, and the difficult grid's

@@ -15,7 +15,7 @@ occupies in a known puzzle **template** image. It is a *match-piece-to-template 
   `media/templates/templates.json`). Pieces live under `media/pieces/<template_id>/`.
 - Deployment targets: **HuggingFace Spaces (CPU)** must work; **local GPU** optional.
 
-## ⚠️ Current status: mid-rebuild (Waves 0–2 + 2.5 phases 0–5 done; Wave 3 app/CLI next)
+## ⚠️ Current status: mid-rebuild (Waves 0–2 + 2.5 done; Wave 3 app/CLI next)
 
 The legacy code decayed (`old/wcmbot/matcher.py` ≈ 5072 lines; `old/app.py` ≈ 1919 lines),
 so we are doing a **ground-up rebuild** on branch `rebuild`. **Before writing rebuild
@@ -25,7 +25,8 @@ matching core is rebuilt and gate-green: **turning-angle front-end × gray_ccoef
 representation × soft grid prior × contour separation** (axis B switched from crisp
 binary in Wave 2.5 when the gate went aggregate-first; losers deleted). The search
 is an unconditional coarse-pyramid + ROI refine (~0.8 s/piece, grids ~4–5 s).
-Wave 2.5 phase 6 remains: the torch on-device field cache.
+Torch is the parity-checked GPU seam, measured NOT a speed path (2.5 s/piece on
+MPS vs 0.8 s OpenCV-CPU).
 
 ## The ground-truth gate (never regress this)
 

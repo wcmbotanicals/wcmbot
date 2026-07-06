@@ -106,6 +106,24 @@ def test_torch_backend_parity_with_opencv():
 
 
 @pytest.mark.skipif(
+    importlib.util.find_spec("torch") is None, reason="torch not installed"
+)
+def test_torch_backend_field_cache_identity_and_parity():
+    """Template-scale fields are cached on-device by identity; cache hits
+    return the same scores, and tiny ROI views never enter the cache."""
+    backend = TorchBackend(device="cpu")
+    field = _rng().normal(size=(500, 600)).astype(np.float32) + 2.0  # >= min px
+    pattern = field[100:120, 200:230].copy()
+    first = backend.match(field, pattern)
+    assert len(backend._field_cache) == 1
+    second = backend.match(field, pattern)  # cache hit
+    np.testing.assert_array_equal(first, second)
+    roi = field[:60, :70]
+    backend.match(roi, pattern[:10, :10])
+    assert len(backend._field_cache) == 1  # small view not cached
+
+
+@pytest.mark.skipif(
     importlib.util.find_spec("torch") is not None,
     reason="torch installed; cannot exercise the absent-dependency path",
 )
