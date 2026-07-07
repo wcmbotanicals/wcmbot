@@ -6,7 +6,12 @@ HF CPU.
 """
 
 from . import _version
-from .config import MatcherConfig, SegmentationConfig, build_matcher_config
+from .config import (
+    GridCalibration,
+    MatcherConfig,
+    SegmentationConfig,
+    build_matcher_config,
+)
 from .payload import Match, MatchPayload, PreparedTemplate, format_match_summary
 from .pipeline import (
     find_piece,
@@ -27,6 +32,7 @@ __all__ = [
     "__version__",
     "MatcherConfig",
     "SegmentationConfig",
+    "GridCalibration",
     "build_matcher_config",
     "Match",
     "MatchPayload",

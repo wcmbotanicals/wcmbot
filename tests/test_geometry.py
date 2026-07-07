@@ -27,6 +27,26 @@ def test_register_grid_nonuniform_aspect():
     assert reg.cell_h == pytest.approx(10.0)
 
 
+def test_register_grid_applies_calibration():
+    # Wave 2.6: offset shifts the origin, pitch scales the (naive) cell size.
+    cfg = build_matcher_config(
+        {
+            "cols": 36,
+            "rows": 28,
+            "grid_cal_offset_x": 3.0,
+            "grid_cal_offset_y": -2.0,
+            "grid_cal_pitch_x": 0.9,
+            "grid_cal_pitch_y": 1.1,
+        }
+    )
+    reg = register_grid((280, 360), cfg)  # naive cell 10x10
+    assert (reg.origin_x, reg.origin_y) == (3.0, -2.0)
+    assert reg.cell_w == pytest.approx(9.0)
+    assert reg.cell_h == pytest.approx(11.0)
+    # a calibrated cell centre threads offset + pitch through cell_center().
+    assert reg.cell_center(1, 1) == pytest.approx((3.0 + 0.5 * 9.0, -2.0 + 0.5 * 11.0))
+
+
 def test_cell_center_corners():
     reg = _reg(280, 360)
     assert reg.cell_center(1, 1) == pytest.approx((5.0, 5.0))

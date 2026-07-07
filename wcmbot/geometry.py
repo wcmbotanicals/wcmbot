@@ -62,21 +62,29 @@ def register_grid(
     template_shape: tuple[int, int], cfg: MatcherConfig
 ) -> GridRegistration:
     """Build the grid registration for a (already border-cropped) template of
-    shape (H, W). ``cell_w``/``cell_h`` come from the extent / (cols, rows) and
-    the origin is ``(0, 0)`` — ``cfg.crop_x``/``crop_y`` are consumed upstream by
-    ``imaging.crop_border``, not here."""
+    shape (H, W). The naive cell size is the extent / (cols, rows) with origin
+    ``(0, 0)`` — ``cfg.crop_x``/``crop_y`` are consumed upstream by
+    ``imaging.crop_border``, not here.
+
+    ``cfg.calibration`` (Wave 2.6) then applies a per-template die-cut correction:
+    ``origin = (offset_x, offset_y)`` and ``cell *= (pitch_x, pitch_y)``. Identity
+    by default, so an un-calibrated template registers exactly as before (naive
+    division, origin 0). The correction is in *this* (post-crop, post-rotation)
+    frame — the shipped calibrations were fit at each template's used rotation (0°).
+    """
     h, w = int(template_shape[0]), int(template_shape[1])
     if w <= 0 or h <= 0:
         raise ValueError(f"template_shape must be positive, got {template_shape}")
     if cfg.cols <= 0 or cfg.rows <= 0:
         raise ValueError(f"grid must be positive, got cols={cfg.cols} rows={cfg.rows}")
+    cal = cfg.calibration
     return GridRegistration(
         cols=cfg.cols,
         rows=cfg.rows,
-        cell_w=w / cfg.cols,
-        cell_h=h / cfg.rows,
-        origin_x=0.0,
-        origin_y=0.0,
+        cell_w=(w / cfg.cols) * cal.pitch_x,
+        cell_h=(h / cfg.rows) * cal.pitch_y,
+        origin_x=cal.offset_x,
+        origin_y=cal.offset_y,
     )
 
 

@@ -1,0 +1,5 @@
+template_id,piece,row,col,rot,source
+grass_puzzle,grass_corner_1.jpg,1,1,0,corner
+grass_puzzle,grass_corner_2.jpg,1,36,0,corner
+grass_puzzle,grass_corner_3.jpg,28,1,0,corner
+grass_puzzle,grass_corner_4.jpg,28,36,0,corner

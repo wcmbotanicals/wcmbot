@@ -15,7 +15,7 @@ occupies in a known puzzle **template** image. It is a *match-piece-to-template 
   `media/templates/templates.json`). Pieces live under `media/pieces/<template_id>/`.
 - Deployment targets: **HuggingFace Spaces (CPU)** must work; **local GPU** optional.
 
-## ⚠️ Current status: mid-rebuild (Waves 0–2 + 2.5 done; Wave 3 app/CLI next)
+## ⚠️ Current status: mid-rebuild (Waves 0–2 + 2.5 + 2.6 done; Wave 3 app/CLI next)
 
 The legacy code decayed (`old/wcmbot/matcher.py` ≈ 5072 lines; `old/app.py` ≈ 1919 lines),
 so we are doing a **ground-up rebuild** on branch `rebuild`. **Before writing rebuild
@@ -38,9 +38,10 @@ overall matches outrank subsets):
 - **Total correct over 73 cases** — 20 singles exact `(tabs_x, tabs_y, rot, row, col)`
   (`eval/data/singles.csv`) + set-match on 2 multipiece grids (25 + 28 pieces,
   `eval/data/multipiece_expected.json`) — must meet or beat the frozen
-  `eval/baseline_gate.json` record (**71** = 19 + 25 + 27 at the gray_ccoeff adoption).
+  `eval/baseline_gate.json` record (**72** = 20 + 25 + 27 after Wave 2.6 die-cut grid
+  calibration; was 71 = 19 + 25 + 27 at the gray_ccoeff adoption, when piece_2 missed).
   Fixing three and breaking one passes; net regressions fail. Failing cases are named
-  (current known-miss: `piece_2`, a clean-template near-tie — see the plan doc).
+  (current known-miss: `difficult_multipiece` region 24, a right-edge impostor — see the plan doc).
 - **Per-grid floors (absolute)**: each grid ≥ 24 set-matched; tab floor ≥ 12/25 on the
   tab-checked grid (goal ~80% — achieved in Wave 2, `--tabs-only`: 45/45).
 - **Baseline anchor** vs `eval/baseline.csv` per-piece scores (`--freeze-baseline`:
@@ -49,7 +50,7 @@ overall matches outrank subsets):
   (history only — anchors nothing).
 
 Priority: **overall matches first, speed reasonable** (reported every run, not gated).
-Thinnest margins: piece_3 ~.0040, piece_5 ~.0041 (gray CCOEFF scale) — watch them.
+Thinnest margins (post-Wave-2.6): piece_3 ~.0073, piece_2 ~.0122 (gray CCOEFF scale) — watch them.
 
 ## Rebuild principles (from the user)
 

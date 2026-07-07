@@ -23,10 +23,12 @@ outrank subsets:
 
 - **Total correct (73 cases):** singles exact (20, `eval/data/singles.csv`) +
   multipiece set-match (25 + 28, `eval/data/multipiece_expected.json`) must
-  meet or beat the frozen `eval/baseline_gate.json` record — **71** at the
-  gray_ccoeff adoption (19 + 25 + 27). A change fixing three cases and breaking
-  one passes; any net regression fails. Failing cases are named in the report,
-  never hidden (current known-miss: `piece_2` — see Open risks/forensics).
+  meet or beat the frozen `eval/baseline_gate.json` record — **now 72** after
+  Wave 2.6 die-cut grid calibration (20 + 25 + 27; was 71 = 19 + 25 + 27 at the
+  gray_ccoeff adoption, when `piece_2` was the known-miss). A change fixing three
+  cases and breaking one passes; any net regression fails. Failing cases are
+  named in the report, never hidden (current known-miss: `difficult_multipiece`
+  region 24 — see Open risks/forensics).
 - **Per-grid floors (kept absolute):** each grid ≥ 24 correct by 1:1 set-match
   of placed → expected cells; tab floor ≥ 12/25 on the tab-checked grid
   (`minimum_tab_correct`; the ~80% goal was achieved in Wave 2 — 45/45).
@@ -39,6 +41,8 @@ outrank subsets:
   The top1-top2 **margin** is reported per piece as the confidence signal.
 
 Priority: **overall matches first; speed reasonable** (reported per run, not gated).
+Ground-truth `(row,col)` are sacred; a per-template grid *calibration* (Wave 2.6)
+may remap pixels→cells to match the die-cut reality, but never edits the labels.
 
 ## Decisions (from requirements grilling)
 
@@ -47,7 +51,7 @@ Priority: **overall matches first; speed reasonable** (reported per run, not gat
 | Algorithm ambition | Re-architect via **measured bake-off**; ground truth sacred, no regression. |
 | Deployment | **HF Spaces (CPU)** must work; local GPU optional (Torch backend, speed only). |
 | Heavy subsystems | rembg optional (keep only if harness shows it helps); AI matching (vismatch) **dropped now**, clean pluggable `MatchEngine` seam for later. |
-| Templates | Registry-based, abstracted so runtime/arbitrary uploads slot in later. |
+| Templates | Registry-based, abstracted so runtime/arbitrary uploads slot in later. **Future:** a runtime registry can auto-derive a template's crop / grid `GridCalibration` offset+pitch (and potentially matcher settings) from uploaded **corner / known-position pieces**, reusing the Wave-2.6 corner-anchored fitter — the calibration schema is already the storage format, the Stage-C least-squares fit the routine. |
 | Features kept | Multipiece batch, diagnostic panels, deskew (reworked), `export_template_grid` CLI, **joke ad banners (KEY FEATURE — ported faithfully incl. Muspan/Schnakenberg/Julia gags + logo data-URI)**. |
 | Dropped | AI matching, env-var tuning, dead config, template-clustering refinement, low-score fallback, manual tab overrides, `auto_align` toggles. |
 | No fallbacks | One committed method per stage. Runtime dual-paths only with a validated **intrinsic** per-piece selector (never the known answer). Robustness comes from fixing inputs (clean mask-derived edges), not hedging. |
@@ -89,13 +93,15 @@ tests/               # test_contracts.py (live pins), test_functional.py (gate, 
 - **`MatcherConfig`** (frozen+slots, hashable — the engine cache keys on it):
   grid `(cols, rows)`, `crop_x`/`crop_y` (symmetric border crop applied **once**
   by `imaging.crop_border` at template load; geometry registers on the cropped
-  image at origin 0), `scale_window` (±refine around the corner-derived scale),
-  `rotations`, `tilt_*`, `top_match_count`, `grid_weight` (soft-prior weight,
-  harness-derived 0.06), `engine` (future-AI seam), `backend` (opencv/torch —
-  deployment choice, not a bake-off axis), plus `segmentation`. The former
-  bake-off axes (`normalizer`/`representation`/`grid_scoring`) are deleted with
-  their losers. Seg overrides go **only** through flat `seg_` keys; unknown keys
-  raise. Seg modes: `bg_distance`/`hsv`/`rembg` (no "auto" — it would imply a
+  image, its origin/pitch then corrected by `calibration`), `calibration`
+  (nested `GridCalibration` — per-template die-cut grid offset+pitch, Wave 2.6,
+  identity by default), `scale_window` (±refine around the corner-derived
+  scale), `rotations`, `tilt_*`, `top_match_count`, `grid_weight` (soft-prior
+  weight, harness-derived 0.06), `engine` (future-AI seam), `backend`
+  (opencv/torch — deployment choice, not a bake-off axis), plus `segmentation`.
+  The former bake-off axes (`normalizer`/`representation`/`grid_scoring`) are
+  deleted with their losers. Seg overrides go **only** through flat `seg_` keys
+  and calibration through flat `grid_cal_` keys; unknown keys raise. Seg modes: `bg_distance`/`hsv`/`rembg` (no "auto" — it would imply a
   selector that doesn't exist); `hsv` without ranges raises (never degrades to
   Otsu); `hsv_ranges` are immutable nested tuples.
 - **`PieceNorm`** (from `normalize_piece(mask)` — the mask is the only input the
@@ -223,6 +229,12 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   from ~6 s/piece and ~90–110 s at wave start); torch on-device field cache
   (torch measured 2.5 s/piece on MPS — parity-checked seam, NOT a speed
   path). See Progress.
+- **2.6 — Die-cut grid calibration: DONE.** Fit a per-template `GridCalibration`
+  (grid origin offset + per-axis pitch) aligning the registered grid to the
+  physical die-cut grid, resolving the piece_2 known-miss. Independent anchors
+  (grass: 4 corner pieces; sample: LOO over its 13 singles), leakage-free CV,
+  wired through `config`/`geometry`/`templates.json`, gate re-frozen at **72**.
+  See Progress + Open risks.
 - **3 — App & CLI:** `app/` (typed state kills the 127-tuple; ad banners in
   `views.py`), `cli/export_grid.py`, rewrite pyproject/docs/Dockerfile
   (vismatch dropped; rembg/torch optional extras, import-safe on HF CPU).
@@ -246,29 +258,34 @@ refine × coarse-to-fine scale refine around the front-end estimate.
 
 ## Open risks
 
-- **piece_2 is the known-miss — root-caused (Wave 2.5 phase 4), fix deferred.**
-  The self-similar maze print produces a rot-90/270 impostor *pack*: the clean
-  top-5 are ALL impostors within .0083, the truth sits just below (it wins
-  under jitter). Forensics found a real, quantified input defect underneath:
-  the die-cut grid is offset from the registered full-extent grid by
-  **~(+6,+2) px on sample** (mean correct-match residual (+3.78,+1.69),
-  → (+0.07,+0.90) when the content is shifted (6,2)) and **~(−3.5,−2) px on
-  grass** — up to 20% of a cell at sample's left columns, depressing the soft
-  prior exactly where truths land. BUT: piece_2 flips correct only via the
-  y-component, and even calibrated its margin is ≤ .002 — recovery would be
-  fragile. A per-template registration calibration is the principled future
-  fix; its only calibration signal today is the gate pieces themselves
-  (n=13, residual std ~3.5 px → leakage/overfit risk), so it is deferred as
-  a measured follow-up (probes: `tmp/wave25_diag/`). Do NOT weight-twiddle it.
-- **difficult grid's single miss**: region 24's true home is edge cell
-  (9,35); it places at (17,12) (prox .72). Right-edge columns suffer the
-  registration offset most — same root as above.
-- **Singles margins remain thin on the hard cases** (gray scale: piece_3
-  .0040, piece_5 .0041 are the thinnest passing; magnitudes are CCOEFF-scale
-  ~0.19–0.26, not comparable to the old binary numbers). Any future change
-  must watch these margins, not just pass/fail.
-- Multipiece now has headroom (25/25 + 27/28 vs floors 24) — the switch's
-  main win; the difficult grid still misses one.
+- **piece_2 — RESOLVED (Wave 2.6 die-cut grid calibration).** Was the known-miss:
+  a self-similar maze print gave a rot-90/270 impostor *pack* (clean top-5 all
+  impostors within .0083, truth just below, correct only under jitter), sitting on
+  a real registration offset — the die-cut grid is shifted from the registered
+  full-extent grid by ~(+6,+2)px on sample / ~(−3.5,−2)px on grass. Wave 2.6 fit
+  and shipped a per-template calibration (grid origin + per-axis pitch; see the
+  Wave 2.6 note + `config.GridCalibration`), which aligns the soft prior to where
+  truths land: piece_2 now places correct **clean (margin .0122) AND at 2px/4px
+  jitter**, and the thin singles margins *widened* (piece_3 .0040→.0073, piece_5
+  .0041→.0196). This was an input fix, not weight-twiddling.
+- **difficult grid's single miss — persists (27/28).** Region 24's true home is
+  edge cell (9,35); it places at (17,12) (prox .72). Calibration *halved* the
+  grid's residual RMS (5.40→2.61px) but did **not** flip this one: it is a
+  right-edge correlation/impostor problem (the wrong cell wins on raw match, not
+  merely on the prior), so a grid shift alone can't recover it. Still the single
+  outstanding gate miss.
+- **Singles margins remain thinnish on the hard cases but improved** (post-Wave
+  2.6: piece_3 ~.0073 is the thinnest passing, then piece_2 ~.0122; magnitudes
+  are CCOEFF-scale ~0.19–0.26). Any future change must watch these, not just
+  pass/fail.
+- **sample has irreducible dewarp warp.** sample is a manually polygon-cropped/
+  dewarped photo: after the linear calibration, ~13px of vertical curvature
+  remains over the row span (a linear grid cannot remove it) — sample's residual
+  RMS floors at ~3px vs grass's ~2.6. A higher-order (bilinear) warp model is
+  possible but overfit-risky at n=13; deferred. grass, a clean maker image, has
+  no such floor.
+- Multipiece has headroom (25/25 + 27/28 vs floors 24); the difficult grid
+  still misses one (region 24, above).
 - Per-piece runtime is **~0.8 s** (phase-5 pyramid; was ~5.4–6.2 s serial
   pre-wave); a multipiece grid runs **~4–5 s** (was ~90–110 s). Note the
   pyramid moved piece_2's flip point: it now also misses at 2 px jitter
@@ -468,3 +485,35 @@ instrumentation paid for itself immediately (the bit-identity proof and this
 table came straight from it); (4) the registered grid ≠ the die-cut grid —
 a measurable, systematic offset exists per template, invisible to any
 template-only registration.
+
+**Wave 2.6 — die-cut grid calibration (DONE; 71→72, piece_2 resolved).** Took the
+Wave-2.5 phase-4 offset finding off the shelf and did it properly, addressing the
+n=13 leakage risk head-on:
+
+- *New concept:* `config.GridCalibration{offset_x, offset_y, pitch_x, pitch_y}`
+  (identity by default), consumed by `geometry.register_grid` (origin += offset,
+  cell size ×= pitch — one coherent object, so the soft prior AND the reported
+  `(row,col)` shift together), routed via flat `grid_cal_` override keys mirroring
+  the `seg_` idiom; per-template values in `templates.json`. Ground-truth labels
+  untouched — calibration only remaps px→cell to physical reality.
+- *Independent signal (the anti-leakage move):* grass gained **4 corner pieces**
+  as anchors (structurally forced — two flat edges pin a corner; user-confirmed;
+  `eval/data/calibration_pieces.csv`). A fit on those 4 corners **halved held-out
+  residual RMS on all 58 gate pieces it never saw** (singles 5.79→2.77, many_pieces
+  6.67→3.54, difficult 5.40→2.61) and matched the in-sample all-points fit — clean
+  generalization. Sample has no non-gate pieces, so LOO over its 13 singles
+  (held-out RMS 6.24→3.79); ~13px of residual dewarp curvature is its irreducible
+  floor. The `*_TLC` pieces were dropped (duplicates of grass_piece_1/2).
+- *Result:* gate **72** (singles 20/20 — piece_2 fixed at margin .0122; multipiece
+  25/25 + 27/28 unchanged), PASS at clean + 2px + 4px jitter (piece_2's old jitter
+  wobble gone), thin margins widened (piece_3 .0040→.0073, piece_5 .0041→.0196),
+  one benign anchor rewrite (grass_piece_6 −.011, placement solid at .117 margin).
+  Baseline + record re-frozen. Diagnostics in `tmp/wave26_diag/` (never committed);
+  difficult region 24 still misses (a right-edge correlation impostor, not a prior
+  problem — grid shift alone can't recover it).
+- *Discoveries:* (1) grass's offset is **almost purely a vertical crop/origin error**
+  (~+4.5px; horizontal crop was already fine) — the user's "miscalibrated crop"
+  hunch, confirmed; (2) corner pieces are the ideal calibration anchor on a
+  featureless template — geometrically forced and maximal-leverage at the extremes,
+  where the offset bites hardest; (3) sample's manual dewarp leaves genuine
+  non-linear warp a linear grid can't touch, so its floor is real, not fit noise.

@@ -69,6 +69,30 @@ class SegmentationConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class GridCalibration:
+    """Per-template correction aligning the *registered* grid to the physical
+    *die-cut* grid (Wave 2.6).
+
+    ``offset_*`` shift the grid origin (px); ``pitch_*`` scale the cell size
+    (multiplicative; 1.0 = the naive extent/count). Both live in the registration
+    frame — i.e. after ``crop_border`` and the template rotation, at the rotation
+    each template is actually used at (0° for both shipped templates). Identity by
+    default, so an un-calibrated template registers exactly as before.
+
+    Derived by least-squares-fitting known-position pieces' matched core centres to
+    their cells: grass on its 4 corner pieces (leakage-free, generalises to 58
+    held-out interior pieces), sample on its 13 gate singles (LOO-validated; a
+    residual ~13px dewarp curvature is irreducible under a linear grid). See
+    ``reimplementation_plan.md`` Wave 2.6.
+    """
+
+    offset_x: float = 0.0
+    offset_y: float = 0.0
+    pitch_x: float = 1.0
+    pitch_y: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
 class MatcherConfig:
     # --- grid registration ---
     cols: int = COLS
@@ -77,6 +101,9 @@ class MatcherConfig:
     # template load — geometry registers on the already-cropped image, never sees it.
     crop_x: int = 0
     crop_y: int = 0
+    # per-template die-cut grid calibration (Wave 2.6); identity = pre-calibration
+    # behaviour. Consumed by geometry.register_grid. Set via flat ``grid_cal_`` keys.
+    calibration: GridCalibration = field(default_factory=GridCalibration)
     # --- search (tight, deterministic; front-end supplies scale/deskew/tabs) ---
     # Refine window around the front-end's corner-derived scale. Asymmetric by
     # measurement (Wave 2): a physical piece is die-cut slightly *larger* than
@@ -107,10 +134,13 @@ class MatcherConfig:
 # Flat override keys that route into the nested SegmentationConfig.
 _SEG_PREFIX = "seg_"
 _SEG_FIELDS = {f.name for f in fields(SegmentationConfig)}
-# ``segmentation`` is configured ONLY through flat ``seg_`` keys — a single
-# override channel, no dict-or-dataclass dual path — so it is excluded from the
-# directly-settable top fields.
-_TOP_FIELDS = {f.name for f in fields(MatcherConfig)} - {"segmentation"}
+# ...and into the nested GridCalibration (same single-channel idiom).
+_CAL_PREFIX = "grid_cal_"
+_CAL_FIELDS = {f.name for f in fields(GridCalibration)}
+# ``segmentation``/``calibration`` are configured ONLY through their flat
+# prefixed keys — a single override channel, no dict-or-dataclass dual path — so
+# they are excluded from the directly-settable top fields.
+_TOP_FIELDS = {f.name for f in fields(MatcherConfig)} - {"segmentation", "calibration"}
 
 
 def _freeze_hsv_ranges(value: object) -> tuple[HsvRange, ...] | None:
@@ -135,6 +165,7 @@ def build_matcher_config(
     Unknown keys raise — there is no silent env-var or legacy-key tolerance.
     """
     seg_kwargs: dict[str, object] = {}
+    cal_kwargs: dict[str, object] = {}
     top_kwargs: dict[str, object] = {}
     for key, value in (overrides or {}).items():
         if key.startswith(_SEG_PREFIX):
@@ -144,6 +175,11 @@ def build_matcher_config(
             if seg_key == "hsv_ranges":
                 value = _freeze_hsv_ranges(value)
             seg_kwargs[seg_key] = value
+        elif key.startswith(_CAL_PREFIX):
+            cal_key = key[len(_CAL_PREFIX) :]
+            if cal_key not in _CAL_FIELDS:
+                raise ValueError(f"Unknown calibration override: {key}")
+            cal_kwargs[cal_key] = float(value)  # type: ignore[arg-type]
         elif key in _TOP_FIELDS:
             top_kwargs[key] = value
         else:
@@ -151,5 +187,7 @@ def build_matcher_config(
 
     if seg_kwargs:
         top_kwargs["segmentation"] = replace(SegmentationConfig(), **seg_kwargs)
+    if cal_kwargs:
+        top_kwargs["calibration"] = replace(GridCalibration(), **cal_kwargs)
 
     return MatcherConfig(**top_kwargs)

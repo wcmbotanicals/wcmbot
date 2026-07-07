@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from wcmbot import (
+    GridCalibration,
     MatcherConfig,
     SegmentationConfig,
     build_matcher_config,
@@ -29,6 +30,10 @@ def test_default_config_grid():
     assert (cfg.cols, cfg.rows) == (COLS, ROWS)
     assert isinstance(cfg.segmentation, SegmentationConfig)
     assert cfg.segmentation.mode == "bg_distance"
+    # calibration is identity by default -> pre-Wave-2.6 registration behaviour.
+    assert isinstance(cfg.calibration, GridCalibration)
+    assert (cfg.calibration.offset_x, cfg.calibration.offset_y) == (0.0, 0.0)
+    assert (cfg.calibration.pitch_x, cfg.calibration.pitch_y) == (1.0, 1.0)
 
 
 def test_config_top_override():
@@ -45,6 +50,18 @@ def test_config_seg_flat_routing():
     assert cfg.segmentation.hsv_ranges == (((35, 30, 30), (90, 255, 255)),)
 
 
+def test_config_cal_flat_routing():
+    # Wave 2.6: die-cut grid calibration routes through flat grid_cal_ keys,
+    # mirroring the seg_ idiom; JSON ints/floats are coerced to float.
+    cfg = build_matcher_config(
+        {"grid_cal_offset_x": -0.26, "grid_cal_offset_y": 4, "grid_cal_pitch_x": 0.99}
+    )
+    assert cfg.calibration.offset_x == pytest.approx(-0.26)
+    assert cfg.calibration.offset_y == pytest.approx(4.0)
+    assert cfg.calibration.pitch_x == pytest.approx(0.99)
+    assert cfg.calibration.pitch_y == 1.0  # untouched field keeps its identity default
+
+
 def test_config_unknown_key_raises():
     with pytest.raises(ValueError, match="Unknown matcher override"):
         build_matcher_config({"coarse_factor": 0.5})  # dropped legacy key
@@ -53,6 +70,11 @@ def test_config_unknown_key_raises():
 def test_config_unknown_seg_key_raises():
     with pytest.raises(ValueError, match="Unknown segmentation override"):
         build_matcher_config({"seg_bogus": 1})
+
+
+def test_config_unknown_cal_key_raises():
+    with pytest.raises(ValueError, match="Unknown calibration override"):
+        build_matcher_config({"grid_cal_bogus": 1.0})
 
 
 def test_config_is_frozen():
@@ -95,6 +117,9 @@ def test_config_for_spec_merges_grid_crop_and_overrides():
     assert (cfg.crop_x, cfg.crop_y) == (grass.crop_x, grass.crop_y)
     # grass's matcher_overrides remap to the slimmed seg_ schema
     assert cfg.segmentation.mode == "hsv"
+    # ...and carry the Wave 2.6 die-cut calibration (grid should start lower).
+    assert cfg.calibration.offset_y == pytest.approx(4.47)
+    assert cfg.calibration.pitch_y == pytest.approx(0.991)
 
 
 # --- imaging --------------------------------------------------------------- #
