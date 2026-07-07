@@ -6,7 +6,7 @@ A Gradio web application that uses computer vision to automatically identify whe
 ## Core Features
 
 ### 1. Image Matching Algorithm
-- **Blue Mask Segmentation**: Uses HSV thresholds and morphological cleanup to extract the piece
+- **Background-Distance Segmentation**: Models the background colour from the photo's border band and thresholds each pixel's distance to it (plus morphological cleanup) — no per-template colour tuning
 - **Knob-Aware Scale Estimation**: Estimates scale using puzzle grid cell sizes and inferred tab/knob counts
 - **Multi-Scale Matching**: Tests multiple scale factors to handle size variations
 - **Multi-Rotation Matching**: Tests 0°, 90°, 180°, and 270° rotations
@@ -39,7 +39,7 @@ A Gradio web application that uses computer vision to automatically identify whe
 - **Grid Configuration**: 36x28 cells by default
 
 ### Matching Algorithm Details
-1. **Blue Mask Segmentation**: Two HSV ranges isolate blue plastic, followed by morphological cleanup
+1. **Background-Distance Segmentation**: The background colour is modelled from the photo's border band; each pixel's distance to it is thresholded, followed by morphological cleanup (no per-template colour ranges)
 2. **Knob-Aware Scaling**: Estimates correct template scale from grid cell dimensions and inferred tab/knob counts
 3. **Binary Correlation**: Multi-scale, multi-rotation normalized cross-correlation on blurred binary masks
 4. **Top-N Ranking**: Keeps several high-confidence candidates for review

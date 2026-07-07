@@ -7,14 +7,14 @@ helps* (and must degrade gracefully when ``rembg`` is absent — HF CPU import
 safety).
 
 Root-cause insight driving this module: the boundary geometry that feeds
-``normalize.py`` must come from a **clean mask** (bg-distance/HSV -> medianBlur ->
+``normalize.py`` must come from a **clean mask** (bg-distance -> medianBlur ->
 close-to-link-broken-edges -> largest-connected-component -> contour smoothing),
 never from Canny on the raw photo (which fires on the printed picture content).
 The ``mask_boundary`` helper turns that clean mask into a closed boundary via a
 morphological gradient / erosion-difference — the foundation for reliable corner
 and tab/hole detection.
 
-Ownership boundary: foreground *detection* (the bg-distance/HSV + clean-up that is
+Ownership boundary: foreground *detection* (the bg-distance + clean-up that is
 common to single-piece and multipiece segmentation) lives once in
 :func:`foreground_mask`. ``ClassicalSegmenter.mask`` adds single-piece component
 selection on top; ``multipiece.find_multipiece_regions`` reuses
@@ -45,19 +45,6 @@ def _odd(n: int) -> int:
     """Nearest odd integer >= 3 (kernel sizes for medianBlur must be odd)."""
     n = max(3, int(n))
     return n if n % 2 == 1 else n + 1
-
-
-def border_foreground_fraction(mask01: np.ndarray) -> float:
-    """Fraction of the 1px image border that is foreground. A clean piece/grid
-    photo has a background border (the table), so a high value means the polarity
-    was inverted (we selected the background). Used by multipiece's polarity
-    guard (HSV ranges can select the wrong side) — a frame-area test (e.g.
-    ``mask.mean() > 0.5``) wrongly inverts a *densely* packed but correct mask,
-    whereas the border stays background even when pieces fill the centre. The
-    bg-distance mode needs no guard: foreground is far-from-background by
-    construction."""
-    border = np.concatenate([mask01[0, :], mask01[-1, :], mask01[:, 0], mask01[:, -1]])
-    return float(border.mean()) if border.size else 0.0
 
 
 # Border band used to sample the background colour, as a fraction of the short
@@ -135,39 +122,17 @@ def _bg_distance_raw(image_bgr: np.ndarray) -> np.ndarray:
     return th
 
 
-def _hsv_raw(
-    image_bgr: np.ndarray,
-    ranges: tuple[tuple[tuple[int, int, int], tuple[int, int, int]], ...],
-) -> np.ndarray:
-    """Union of HSV inRange selections (0/255 uint8, pre-cleanup)."""
-    hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
-    out = np.zeros(hsv.shape[:2], dtype=np.uint8)
-    for lo, hi in ranges:
-        out = cv2.bitwise_or(
-            out, cv2.inRange(hsv, np.array(lo, np.uint8), np.array(hi, np.uint8))
-        )
-    return out
-
-
 def foreground_mask(image_bgr: np.ndarray, cfg: MatcherConfig) -> np.ndarray:
     """Detect foreground and clean it (no component selection).
 
-    bg-distance/HSV (per ``cfg.segmentation.mode``) -> medianBlur (despeckle) ->
+    bg-distance (the committed classical detector) -> medianBlur (despeckle) ->
     morphological close (link broken edges) -> open (shave specks). Returns a
     {0,1} uint8 mask. This is the shared front step for both the single-piece
     segmenter and multipiece separation; ``rembg`` mode is handled by its own
     segmenter, not here.
     """
     seg = cfg.segmentation
-    if seg.mode == "hsv":
-        if not seg.hsv_ranges:
-            # A config error, not a cue to degrade to Otsu — silently switching
-            # method would be a hidden fallback (no-fallbacks directive).
-            raise ValueError("seg_mode='hsv' requires non-empty seg_hsv_ranges")
-        raw = _hsv_raw(image_bgr, seg.hsv_ranges)
-    else:  # "bg_distance"
-        raw = _bg_distance_raw(image_bgr)
-
+    raw = _bg_distance_raw(image_bgr)
     raw = cv2.medianBlur(raw, _odd(seg.kernel_size))
     kernel = cv2.getStructuringElement(
         cv2.MORPH_ELLIPSE, (_odd(seg.kernel_size), _odd(seg.kernel_size))
@@ -209,7 +174,7 @@ def fill_holes(mask01: np.ndarray) -> np.ndarray:
 # segmenters
 # --------------------------------------------------------------------------- #
 class ClassicalSegmenter:
-    """Bg-distance / HSV segmentation producing a clean single-piece mask:
+    """Bg-distance segmentation producing a clean single-piece mask:
     :func:`foreground_mask` -> keep-largest-component -> fill holes -> light
     contour smoothing. Kernel sizes/iters come from ``cfg.segmentation`` and are
     Wave-1 starting references (harness re-derives in Wave 2)."""
@@ -239,7 +204,7 @@ class RembgSegmenter:
         except ImportError as exc:  # pragma: no cover - exercised only without rembg
             raise RuntimeError(
                 "rembg is not installed; install the optional 'rembg' extra or "
-                "select a classical segmentation mode (bg_distance/hsv)."
+                "select the classical segmentation mode (bg_distance)."
             ) from exc
         rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
         cut = remove(rgb)

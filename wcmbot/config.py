@@ -42,17 +42,19 @@ ROWS = 28
 # NOTE: there is deliberately no "auto" seg mode — it would imply an intrinsic
 # mode selector that does not exist (and a real one would have to clear the
 # validated-selector bar of the no-fallbacks directive).
-# "bg_distance" replaced the Wave-1 Otsu-on-gray "threshold" mode: real piece
-# photos (blue piece on beige table) are colour-separable but not
-# luminance-separable, so the committed classical method thresholds the
-# distance-to-border-background-colour map instead (Wave-2 front-end fix).
-SegMode = Literal["bg_distance", "hsv", "rembg"]
+# "bg_distance" is the SOLE committed classical mode: it models the background
+# from the border band (quadratic Lab trend surface + Mahalanobis distance), so
+# it needs zero per-template tuning. It replaced the Wave-1 Otsu-on-gray
+# "threshold" mode (real piece photos — blue piece on beige table — are
+# colour-separable but not luminance-separable) and, in Wave 2.7, retired the
+# per-template "hsv" mode: forcing bg_distance on grass cost one near-tie
+# multipiece piece (tabs still 45/45 — clean geometry, a matching tie, not a bad
+# mask), a measured, user-accepted trade (72 -> 71) for a single general
+# segmenter with no hardcoded HSV ranges. "rembg" is the optional U^2-Net path
+# (heavy; not a speed path).
+SegMode = Literal["bg_distance", "rembg"]
 EngineName = Literal["classical", "ai"]  # "ai" is the future feature-match engine
 BackendName = Literal["opencv", "torch"]
-
-# An HSV range pair: (lower, upper) bounds, each (H, S, V).
-HsvBound = tuple[int, int, int]
-HsvRange = tuple[HsvBound, HsvBound]
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,9 +62,11 @@ class SegmentationConfig:
     """Inputs to the segmenter (``segmentation.py``)."""
 
     mode: SegMode = "bg_distance"
-    hsv_ranges: tuple[HsvRange, ...] | None = None
-    # Morphology defaults — legacy starting references (7 / 2 / 2); the Wave-2
-    # harness re-derives them. Nothing grandfathered.
+    # Morphology cleanup applied to the raw mask. Harness-checked at the Wave-2.7
+    # hsv retirement: pre-calibration, ``open_iters`` 2 -> 1 recovered two
+    # multipiece pieces, but that gain was compensating for the grid-registration
+    # error Wave 2.6 fixed at the root — post-calibration the sweep ties (71
+    # either way, margin deltas at noise level), so the accepted defaults stand.
     kernel_size: int = 7
     open_iters: int = 2
     close_iters: int = 2
@@ -143,26 +147,15 @@ _CAL_FIELDS = {f.name for f in fields(GridCalibration)}
 _TOP_FIELDS = {f.name for f in fields(MatcherConfig)} - {"segmentation", "calibration"}
 
 
-def _freeze_hsv_ranges(value: object) -> tuple[HsvRange, ...] | None:
-    """Coerce JSON-shaped nested lists into the immutable ``HsvRange`` tuples
-    the frozen config declares (honest typing; hashable config)."""
-    if value is None:
-        return None
-    return tuple(
-        (tuple(int(v) for v in lo), tuple(int(v) for v in hi))  # type: ignore[misc]
-        for lo, hi in value  # type: ignore[union-attr]
-    )
-
-
 def build_matcher_config(
     overrides: dict[str, object] | None = None,
 ) -> MatcherConfig:
     """Build a config from defaults + a flat override dict.
 
     Segmentation fields are passed flat with a ``seg_`` prefix, e.g.
-    ``{"seg_mode": "hsv", "seg_hsv_ranges": [...]}`` — that is the *only* channel
-    for segmentation overrides (no dict / ``SegmentationConfig`` dual path).
-    Unknown keys raise — there is no silent env-var or legacy-key tolerance.
+    ``{"seg_mode": "rembg"}`` or ``{"seg_open_iters": 1}`` — that is the *only*
+    channel for segmentation overrides (no dict / ``SegmentationConfig`` dual
+    path). Unknown keys raise — there is no silent env-var or legacy-key tolerance.
     """
     seg_kwargs: dict[str, object] = {}
     cal_kwargs: dict[str, object] = {}
@@ -172,8 +165,6 @@ def build_matcher_config(
             seg_key = key[len(_SEG_PREFIX) :]
             if seg_key not in _SEG_FIELDS:
                 raise ValueError(f"Unknown segmentation override: {key}")
-            if seg_key == "hsv_ranges":
-                value = _freeze_hsv_ranges(value)
             seg_kwargs[seg_key] = value
         elif key.startswith(_CAL_PREFIX):
             cal_key = key[len(_CAL_PREFIX) :]

@@ -29,7 +29,7 @@ import numpy as np
 from .config import MatcherConfig
 from .payload import MatchPayload, MultipieceRegion, PreparedTemplate
 from .pipeline import find_piece
-from .segmentation import border_foreground_fraction, foreground_mask
+from .segmentation import foreground_mask
 
 # Padding around each detected region before solving, so a tight bbox doesn't
 # clip tabs. Single source of truth — no consumer re-hardcodes these.
@@ -53,24 +53,6 @@ def _min_area(image_bgr: np.ndarray) -> int:
     """Speck floor: a fraction of the frame, but never below an absolute px floor."""
     image_area = int(image_bgr.shape[0] * image_bgr.shape[1])
     return max(MIN_AREA_PX, int(image_area * MIN_AREA_FRACTION))
-
-
-def _multipiece_mask(image_bgr: np.ndarray, cfg: MatcherConfig) -> np.ndarray:
-    """Foreground mask for a multi-piece photo. Reuses
-    :func:`segmentation.foreground_mask` (the single source of truth for
-    foreground detection), then applies a polarity guard: if the photo *border*
-    (the table) came out as foreground, the wrong side was selected, so flip.
-
-    This uses the border-fraction test (shared with the threshold path), NOT a
-    frame-area ``mean > 0.5`` test — the multipiece grids are densely packed
-    (``difficult_multipiece`` has 28 pieces), and an area test would invert a
-    correct-but-crowded mask. The border stays background even when pieces fill
-    the centre. It is the one polarity guard that also covers HSV mode, where
-    ``foreground_mask`` does no border check."""
-    mask01 = foreground_mask(image_bgr, cfg)
-    if border_foreground_fraction(mask01) > 0.5:  # border selected => flip
-        mask01 = (mask01 == 0).astype(np.uint8)
-    return mask01
 
 
 def _region_from_contour(cnt: np.ndarray) -> MultipieceRegion:
@@ -124,9 +106,12 @@ def find_multipiece_regions(
     Segments via the shared foreground detector, separates pieces by external
     contours (the committed method — see module docstring for the watershed
     verdict), filters specks by :func:`_min_area`, then applies cosmetic
-    ordering.
+    ordering. No polarity guard is needed: the committed ``bg_distance`` mode
+    defines foreground as far-from-border-background by construction, so the
+    table border is always background (the retired ``hsv`` mode was the only one
+    that could invert the selection).
     """
-    mask01 = _multipiece_mask(image_bgr, cfg)
+    mask01 = foreground_mask(image_bgr, cfg)
     regions = _separate_contours(mask01, _min_area(image_bgr))
     return _order_regions(regions), mask01
 

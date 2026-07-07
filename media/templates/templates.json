@@ -38,34 +38,7 @@
         "grid_cal_offset_x": -0.26,
         "grid_cal_offset_y": 4.47,
         "grid_cal_pitch_x": 0.9939,
-        "grid_cal_pitch_y": 0.991,
-        "seg_mode": "hsv",
-        "seg_hsv_ranges": [
-          [
-            [
-              35,
-              30,
-              30
-            ],
-            [
-              90,
-              255,
-              255
-            ]
-          ],
-          [
-            [
-              0,
-              0,
-              0
-            ],
-            [
-              180,
-              255,
-              60
-            ]
-          ]
-        ]
+        "grid_cal_pitch_y": 0.991
       }
     }
   ]

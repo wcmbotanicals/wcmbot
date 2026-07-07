@@ -35,7 +35,7 @@ A Gradio web application that helps solve jigsaw puzzles by identifying where in
 
 The application uses an improved pipeline inspired by `1.py`:
 
-1. **Blue mask segmentation**: Uses HSV thresholds and morphological cleanup to extract the piece
+1. **Background-distance segmentation**: Models the background colour from the photo's border band and thresholds each pixel's distance to it (plus morphological cleanup) — no per-template colour tuning
 2. **Tab-aware scaling**: Estimates scale using puzzle grid cell sizes and inferred tab/tab counts
 3. **Binary template matching**: Runs multi-scale, multi-rotation correlation on binary patterns with top-N ranking
 4. **Interactive diagnostics**: Displays multi-panel plots directly in the web UI with next/previous navigation
@@ -222,7 +222,7 @@ The matcher supports two methods: **template matching** (default) and **AI-power
 
 The template matcher mirrors the performant notebook script:
 
-1. **Color segmentation**: Two HSV ranges isolate blue plastic, followed by morphological cleanup and largest-component filtering
+1. **Background-distance segmentation**: The background colour is modelled from the photo's border band; each pixel's distance to it is thresholded, followed by morphological cleanup and largest-component filtering (no per-template colour ranges)
 2. **Tab-aware scaling**: Estimates the correct template scale from grid cell dimensions and tab counts
 3. **Binary correlation**: Runs multi-scale, multi-rotation normalized cross-correlation on blurred binary masks with aggressive duplicate suppression
 4. **Top-N ranking**: Keeps several high-confidence candidates, attaches contours, and prepares data for plotting

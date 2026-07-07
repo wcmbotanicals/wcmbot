@@ -13,7 +13,6 @@ from wcmbot.segmentation import (
     ClassicalSegmenter,
     RembgSegmenter,
     fill_holes,
-    foreground_mask,
     get_segmenter,
     keep_largest_component,
     mask_boundary,
@@ -85,31 +84,10 @@ def test_mask_boundary_is_thin_ring():
     assert int(b.sum()) < int(m.sum())  # boundary is thinner than the fill
 
 
-def test_hsv_mode_selects_green_blob():
-    img = np.full((100, 100, 3), 255, np.uint8)
-    img[30:70, 30:70] = (40, 180, 40)  # green square (BGR)
-    cfg = build_matcher_config(
-        {"seg_mode": "hsv", "seg_hsv_ranges": [[[35, 30, 30], [90, 255, 255]]]}
-    )
-    mask = foreground_mask(img, cfg)
-    assert mask[50, 50] == 1
-    assert mask[5, 5] == 0
-
-
-def test_hsv_mode_without_ranges_raises():
-    # A config error, never a silent degrade to Otsu (no-fallbacks directive).
-    cfg = build_matcher_config({"seg_mode": "hsv"})
-    with pytest.raises(ValueError, match="hsv_ranges"):
-        foreground_mask(np.zeros((10, 10, 3), np.uint8), cfg)
-
-
 def test_get_segmenter_selection():
     assert isinstance(
         get_segmenter(build_matcher_config({"seg_mode": "bg_distance"})),
         ClassicalSegmenter,
-    )
-    assert isinstance(
-        get_segmenter(build_matcher_config({"seg_mode": "hsv"})), ClassicalSegmenter
     )
     assert isinstance(
         get_segmenter(build_matcher_config({"seg_mode": "rembg"})), RembgSegmenter

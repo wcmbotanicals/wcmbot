@@ -42,12 +42,10 @@ def test_config_top_override():
 
 
 def test_config_seg_flat_routing():
-    cfg = build_matcher_config(
-        {"seg_mode": "hsv", "seg_hsv_ranges": [[[35, 30, 30], [90, 255, 255]]]}
-    )
-    assert cfg.segmentation.mode == "hsv"
-    # JSON-shaped nested lists are frozen into immutable tuples on the way in.
-    assert cfg.segmentation.hsv_ranges == (((35, 30, 30), (90, 255, 255)),)
+    # Flat seg_ keys route into the nested SegmentationConfig (the only channel).
+    cfg = build_matcher_config({"seg_mode": "rembg", "seg_open_iters": 3})
+    assert cfg.segmentation.mode == "rembg"
+    assert cfg.segmentation.open_iters == 3
 
 
 def test_config_cal_flat_routing():
@@ -115,9 +113,10 @@ def test_config_for_spec_merges_grid_crop_and_overrides():
     cfg = config_for_spec(grass)
     assert (cfg.rows, cfg.cols) == (grass.rows, grass.cols)
     assert (cfg.crop_x, cfg.crop_y) == (grass.crop_x, grass.crop_y)
-    # grass's matcher_overrides remap to the slimmed seg_ schema
-    assert cfg.segmentation.mode == "hsv"
-    # ...and carry the Wave 2.6 die-cut calibration (grid should start lower).
+    # grass carries no seg override any more (hsv retired) — it uses the default
+    # bg_distance, the single general segmenter...
+    assert cfg.segmentation.mode == "bg_distance"
+    # ...and carries the Wave 2.6 die-cut calibration (grid should start lower).
     assert cfg.calibration.offset_y == pytest.approx(4.47)
     assert cfg.calibration.pitch_y == pytest.approx(0.991)
 

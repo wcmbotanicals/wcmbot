@@ -23,12 +23,15 @@ outrank subsets:
 
 - **Total correct (73 cases):** singles exact (20, `eval/data/singles.csv`) +
   multipiece set-match (25 + 28, `eval/data/multipiece_expected.json`) must
-  meet or beat the frozen `eval/baseline_gate.json` record — **now 72** after
-  Wave 2.6 die-cut grid calibration (20 + 25 + 27; was 71 = 19 + 25 + 27 at the
-  gray_ccoeff adoption, when `piece_2` was the known-miss). A change fixing three
-  cases and breaking one passes; any net regression fails. Failing cases are
-  named in the report, never hidden (current known-miss: `difficult_multipiece`
-  region 24 — see Open risks/forensics).
+  meet or beat the frozen `eval/baseline_gate.json` record — **now 71** after
+  Wave 2.7 retired the grass `hsv` seg override (20 + 25 + 26; a deliberate,
+  user-accepted −1 from Wave 2.6's 72 — one difficult-grid near-tie traded for
+  a single general segmenter; was 71 = 19 + 25 + 27 at the gray_ccoeff
+  adoption, when `piece_2` was the known-miss). A change fixing three cases and
+  breaking one passes; any net regression fails. Failing cases are named in the
+  report, never hidden (current known-misses: `difficult_multipiece` region 24,
+  a right-edge impostor, and region 15, the Wave-2.7 near-tie — see Open
+  risks/forensics).
 - **Per-grid floors (kept absolute):** each grid ≥ 24 correct by 1:1 set-match
   of placed → expected cells; tab floor ≥ 12/25 on the tab-checked grid
   (`minimum_tab_correct`; the ~80% goal was achieved in Wave 2 — 45/45).
@@ -101,9 +104,10 @@ tests/               # test_contracts.py (live pins), test_functional.py (gate, 
   (opencv/torch — deployment choice, not a bake-off axis), plus `segmentation`.
   The former bake-off axes (`normalizer`/`representation`/`grid_scoring`) are
   deleted with their losers. Seg overrides go **only** through flat `seg_` keys
-  and calibration through flat `grid_cal_` keys; unknown keys raise. Seg modes: `bg_distance`/`hsv`/`rembg` (no "auto" — it would imply a
-  selector that doesn't exist); `hsv` without ranges raises (never degrades to
-  Otsu); `hsv_ranges` are immutable nested tuples.
+  and calibration through flat `grid_cal_` keys; unknown keys raise. Seg modes:
+  `bg_distance`/`rembg` (no "auto" — it would imply a selector that doesn't
+  exist). The per-template `hsv` mode was retired in Wave 2.7: `bg_distance`
+  needs zero per-template tuning, so no template ships seg overrides any more.
 - **`PieceNorm`** (from `normalize_piece(mask)` — the mask is the only input the
   geometry needs): `deskew_deg` (signed; level via `rotate_expand(piece,
   -deskew)`), `core_side_px` (registration-free; → scale via
@@ -144,8 +148,10 @@ tests/               # test_contracts.py (live pins), test_functional.py (gate, 
   is the harness's sweep channel.
 - **Image IO/colour/rotation** → `imaging.py` (positive rotation = clockwise in
   both `rotate_quadrant` and `rotate_expand`). No PIL/cvtColor detours elsewhere.
-- **Foreground detection** → `segmentation.foreground_mask` +
-  `border_foreground_fraction` (polarity guard), reused by multipiece.
+- **Foreground detection** → `segmentation.foreground_mask`, reused by
+  multipiece. (The old `border_foreground_fraction` polarity guard died with
+  `hsv` in Wave 2.7 — bg_distance defines foreground as far-from-border-
+  background, so it cannot select the wrong side.)
 - **Viz constants** stay module-level in `viz.py` (presentation ≠ config).
 
 ## Reference solvers (attribution required)
@@ -188,7 +194,7 @@ set-match + tab floor; jitter = `--jitter PX` template shift):
 | D grid scoring | `soft` (20/20 clean, 20/20 @2px, 20/20 @4px at weight .06) | `cells`: 4/20 (samples off-peak); `cell_window`: 19/20 singles AND fails both multipiece grids (21/25, 23/28 < 24) + strictly worse under jitter; `none`: 19/20 (piece_3 ties without the prior). |
 | sep. method | `contours` (25/25 + 28/28 regions) | `watershed`: 17/28 regions on the crowded grid (distance peaks merge neighbours — a detection ceiling below the 24 minimum). |
 | soft weight | **0.06** | swept {0, .015, .03, .06, .12}: 0/.015 fail piece_3; .03 (the legacy value) passes clean but drops piece_3 at 4px jitter; .12 overweights (drags toward shifted centres, fails grass_piece_3 @4px). 0.06 alone passes everything with the widest worst-case margin. |
-| grass seg | keep `hsv` registry override | forced `bg_distance` on grass: tabs still 45/45 but grass_piece_4 mis-places (19/20, margin .0015) — the hsv mask is better *matching* imagery on the glare-washed piece. Now measured, not grandfathered. |
+| grass seg | ~~keep `hsv` registry override~~ → **`bg_distance` everywhere (Wave 2.7)** | The Wave-2 verdict (bg_distance dropped grass_piece_4 at margin .0015) no longer held when re-measured post-gray_ccoeff/calibration: grass_piece_4 survives at .042, and the cost had moved to one difficult-grid near-tie (region 15, margin .0002). User accepted the −1 (72→71) to retire the second classical mode and its hardcoded per-template ranges. |
 
 Search (axis C, not config): single-pass position × 4 cardinals × ±2° tilt
 refine × coarse-to-fine scale refine around the front-end estimate.
@@ -235,6 +241,11 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   (grass: 4 corner pieces; sample: LOO over its 13 singles), leakage-free CV,
   wired through `config`/`geometry`/`templates.json`, gate re-frozen at **72**.
   See Progress + Open risks.
+- **2.7 — hsv retirement: DONE.** Deleted the grass `hsv` seg override and the
+  whole hsv mode (`bg_distance` is the sole classical segmenter; zero
+  per-template seg tuning). Measured cost: one difficult-grid near-tie
+  (region 15, margin .0002; tabs 45/45 unchanged) — a deliberate, user-accepted
+  −1; gate re-frozen at **71**. See Progress.
 - **3 — App & CLI:** `app/` (typed state kills the 127-tuple; ad banners in
   `views.py`), `cli/export_grid.py`, rewrite pyproject/docs/Dockerfile
   (vismatch dropped; rembg/torch optional extras, import-safe on HF CPU).
@@ -268,12 +279,16 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   truths land: piece_2 now places correct **clean (margin .0122) AND at 2px/4px
   jitter**, and the thin singles margins *widened* (piece_3 .0040→.0073, piece_5
   .0041→.0196). This was an input fix, not weight-twiddling.
-- **difficult grid's single miss — persists (27/28).** Region 24's true home is
-  edge cell (9,35); it places at (17,12) (prox .72). Calibration *halved* the
-  grid's residual RMS (5.40→2.61px) but did **not** flip this one: it is a
-  right-edge correlation/impostor problem (the wrong cell wins on raw match, not
-  merely on the prior), so a grid shift alone can't recover it. Still the single
-  outstanding gate miss.
+- **difficult grid — two misses (26/28).** (1) Region 24's true home is edge
+  cell (9,35); it places at (17,12) with margin ~.06 — confidently wrong.
+  Calibration *halved* the grid's residual RMS (5.40→2.61px) but did **not**
+  flip it: a right-edge correlation/impostor problem (the wrong cell wins on
+  raw match, not merely on the prior), so a grid shift alone can't recover it.
+  (2) Region 15 (true home (26,4), places (20,18)) is the accepted Wave-2.7
+  loss: under bg_distance its top-2 candidates tie at margin **.0002** — a
+  coin-flip in the masked imagery, not a segmentation defect (tabs-only 45/45,
+  identical to the retired hsv; morphology sweeps can't separate them). Any
+  future matching-representation work should watch both.
 - **Singles margins remain thinnish on the hard cases but improved** (post-Wave
   2.6: piece_3 ~.0073 is the thinnest passing, then piece_2 ~.0122; magnitudes
   are CCOEFF-scale ~0.19–0.26). Any future change must watch these, not just
@@ -284,8 +299,8 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   RMS floors at ~3px vs grass's ~2.6. A higher-order (bilinear) warp model is
   possible but overfit-risky at n=13; deferred. grass, a clean maker image, has
   no such floor.
-- Multipiece has headroom (25/25 + 27/28 vs floors 24); the difficult grid
-  still misses one (region 24, above).
+- Multipiece has headroom (25/25 + 26/28 vs floors 24); the difficult grid
+  misses two (regions 24 and 15, above).
 - Per-piece runtime is **~0.8 s** (phase-5 pyramid; was ~5.4–6.2 s serial
   pre-wave); a multipiece grid runs **~4–5 s** (was ~90–110 s). Note the
   pyramid moved piece_2's flip point: it now also misses at 2 px jitter
@@ -517,3 +532,34 @@ n=13 leakage risk head-on:
   featureless template — geometrically forced and maximal-leverage at the extremes,
   where the offset bites hardest; (3) sample's manual dewarp leaves genuine
   non-linear warp a linear grid can't touch, so its floor is real, not fit noise.
+
+**Wave 2.7 — hsv retirement (DONE; 72→71 deliberate, one committed segmenter).**
+The user challenged the grass `hsv` registry override (a second classical mode +
+hardcoded per-template HSV ranges vs the no-fallbacks / zero-tuning ideal) and,
+after measurement, accepted a one-piece regression to delete it:
+
+- *Re-measurement (worktree, pre-rebase base):* forced `bg_distance` on grass =
+  68/73 raw; the Wave-2 justification for hsv was **stale** — grass_piece_4 (the
+  glare-washed piece that anchored the "keep hsv" verdict at margin .0015) now
+  survives bg_distance at margin .042. The real cost had moved into the
+  multipiece grids. Morphology sweeps (kernel/open/close, 6 variants) recovered
+  to a hard plateau at −1; `--tabs-only` stayed **45/45, identical to hsv**, so
+  the residual loss is a matching near-tie, not mask damage.
+- *Post-Wave-2.6 interaction:* rebased onto the calibration and re-measured —
+  still exactly −1 (71 = 20 + 25 + 26; piece_2's fix unaffected). The pre-rebase
+  sweep's `open_iters` 2→1 "optimum" evaporated post-calibration (ties at 71;
+  margin deltas at noise) — it had been compensating for the registration error
+  Wave 2.6 fixed at the root — so the accepted morphology defaults (7/2/2) stand
+  unchanged. The named loss: difficult region 15 (true (26,4), places (20,18)),
+  top-2 margin **.0002** under bg_distance.
+- *Deleted:* `hsv` from `SegMode`; `_hsv_raw` + the mode branch in
+  `foreground_mask`; `HsvRange`/`_freeze_hsv_ranges` + the `hsv_ranges` field;
+  `border_foreground_fraction` + multipiece's polarity guard (existed only for
+  hsv's wrong-side selections — bg_distance can't invert by construction);
+  grass's `seg_mode`/`seg_hsv_ranges` registry override; the hsv tests.
+  **No template ships seg overrides any more**; a new template needs zero
+  segmentation tuning by default.
+- *Gate:* ratchet deliberately re-frozen at **71** (20 + 25 + 26) with the user's
+  explicit one-time sign-off; baseline.csv re-anchored (grass pieces now score
+  under bg_distance). This is the documented exception to "never regress": a
+  measured, named, single near-tie traded for method unification.
