@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
-from wcmbot.config import build_matcher_config
-from wcmbot.geometry import core_side_to_scale, register_grid
+from wcmbot.config import GridCalibration, build_matcher_config
+from wcmbot.geometry import core_side_to_scale, register_grid, rotate_calibration
 
 
 def _reg(h: int = 280, w: int = 360, cols: int = 36, rows: int = 28):
@@ -89,3 +90,70 @@ def test_core_side_to_scale_rejects_nonpositive():
 def test_register_grid_rejects_bad_shape():
     with pytest.raises(ValueError):
         register_grid((0, 100), build_matcher_config())
+
+
+# --- calibration rotation (registry values are fit in the 0° frame) --------- #
+def test_rotate_calibration_identity_is_rotation_invariant():
+    for rotation in (0, 90, 180, 270):
+        assert rotate_calibration(GridCalibration(), rotation, (280, 360)) == (
+            GridCalibration()
+        )
+
+
+def test_rotate_calibration_180_sample_puzzle_values():
+    # The shipped sample_puzzle calibration on its actual cropped extent: at
+    # 180° (its registry default_rotation) the grid-box far corner becomes the
+    # new origin — offset' = extent·(1 − pitch) − offset per axis.
+    cal = GridCalibration(offset_x=9.25, offset_y=4.74, pitch_x=0.9917, pitch_y=0.995)
+    out = rotate_calibration(cal, 180, (1260, 1620))
+    assert out.offset_x == pytest.approx(1620 * (1 - 0.9917) - 9.25)  # ~4.20
+    assert out.offset_y == pytest.approx(1260 * (1 - 0.995) - 4.74)  # ~1.56
+    assert (out.pitch_x, out.pitch_y) == (cal.pitch_x, cal.pitch_y)
+
+
+def test_rotate_calibration_180_cell_centre_invariance():
+    # The physical invariant: cell (r, c)'s centre in the 0° frame, mapped
+    # through the 180° point map (x, y) -> (W - x, H - y), must equal cell
+    # (rows+1-r, cols+1-c)'s centre in the 180°-registered grid.
+    h, w = 280, 360
+    overrides = {
+        "cols": 36,
+        "rows": 28,
+        "grid_cal_offset_x": 3.0,
+        "grid_cal_offset_y": -2.0,
+        "grid_cal_pitch_x": 0.97,
+        "grid_cal_pitch_y": 1.02,
+    }
+    cfg = build_matcher_config(overrides)
+    reg0 = register_grid((h, w), cfg)
+    cal180 = rotate_calibration(cfg.calibration, 180, (h, w))
+    reg180 = register_grid((h, w), cfg, calibration=cal180)  # 180 keeps (H, W)
+    for r, c in [(1, 1), (14, 18), (28, 36), (5, 30)]:
+        x0, y0 = reg0.cell_center(r, c)
+        x1, y1 = reg180.cell_center(reg0.rows + 1 - r, reg0.cols + 1 - c)
+        assert (w - x0, h - y0) == pytest.approx((x1, y1))
+
+
+def test_rotate_calibration_90_270_with_calibration_raises():
+    # register_grid keeps cols on the x-axis at every rotation (no grid
+    # transposition), so a fitted calibration cannot be mapped to 90/270 —
+    # loud error, not a silently wrong grid.
+    cal = GridCalibration(offset_x=1.0)
+    for rotation in (90, 270):
+        with pytest.raises(ValueError, match="90/270"):
+            rotate_calibration(cal, rotation, (280, 360))
+
+
+def test_vectorized_grid_accessors_match_scalar():
+    reg = register_grid(
+        (280, 360),
+        build_matcher_config({"grid_cal_offset_x": 3.0, "grid_cal_offset_y": -2.0}),
+    )
+    xs = np.array([-100.0, 0.0, 5.0, 123.4, 359.9, 10_000.0])
+    ys = np.array([-100.0, 0.0, 5.0, 99.9, 279.9, 10_000.0])
+    for x, y, col, row in zip(xs, ys, reg.col_of_x(xs), reg.row_of_y(ys), strict=True):
+        assert reg.px_to_cell(float(x), float(y)) == (int(row), int(col))
+    cols = np.arange(1, reg.cols + 1)
+    rows = np.arange(1, reg.rows + 1)
+    assert reg.col_center_x(cols)[17] == pytest.approx(reg.cell_center(1, 18)[0])
+    assert reg.row_center_y(rows)[13] == pytest.approx(reg.cell_center(14, 1)[1])

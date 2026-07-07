@@ -31,7 +31,13 @@ outrank subsets:
   breaking one passes; any net regression fails. Failing cases are named in the
   report, never hidden (current known-misses: `difficult_multipiece` region 24,
   a right-edge impostor, and region 15, the Wave-2.7 near-tie — see Open
-  risks/forensics).
+  risks/forensics). The singles component is *reported but not gated* on full
+  runs (subsets never veto the aggregate); `--singles` runs, having no total,
+  ratchet on the frozen singles count. One implementation of these semantics
+  exists — `eval.harness.gate_verdict` — consumed by the report, `--json`,
+  `--freeze-baseline`'s refusals and `tests/test_functional.py` alike
+  (post-review fix: the gate briefly enforced an undocumented singles floor on
+  full runs, and the pytest gate re-spelled the comparisons).
 - **Per-grid floors (kept absolute):** each grid ≥ 24 correct by 1:1 set-match
   of placed → expected cells; tab floor ≥ 12/25 on the tab-checked grid
   (`minimum_tab_correct`; the ~80% goal was achieved in Wave 2 — 45/45).
@@ -563,3 +569,50 @@ after measurement, accepted a one-piece regression to delete it:
   explicit one-time sign-off; baseline.csv re-anchored (grass pieces now score
   under bg_distance). This is the documented exception to "never regress": a
   measured, named, single near-tie traded for method unification.
+
+**Waves 2.5–2.7 fresh-eyes review + fixes (DONE; gate 71 held, singles scores
+bit-identical).** A one-pass correctness/duplication/inertia review of
+`74f7fc9..8577d09` produced 3 medium + 6 low findings; all nine fixed:
+
+- *Rotation-blind calibration (medium, latent):* `GridCalibration` values are
+  fit in the 0° post-crop frame, but sample_puzzle's registry
+  `default_rotation` is 180 — preparing there applied the offsets unflipped
+  (~(5, 3)px grid error, the piece_2 class of bug re-imported; invisible today
+  only because every gate case that uses sample prepares at 0°, but it would
+  have bitten the Wave-3 app). Fixed at the root: `geometry.rotate_calibration`
+  maps the calibration through the cardinal rotation inside `prepare_template`
+  (exact 180° transform, invariance-tested; 90/270 with a fitted calibration
+  raise — `register_grid` doesn't transpose the grid, so that mapping doesn't
+  exist). The false "(0° for both shipped templates)" comments are gone.
+- *Ratchet semantics (medium, instrument):* the gate enforced an undocumented
+  singles floor on full runs (vetoing trades the aggregate-first re-spec
+  allows) while `--freeze-baseline` skipped it despite its help text. One
+  truth now: `gate_verdict` (public) implements aggregate-first — full runs
+  gate on total + per-grid floors + anchor, `--singles` runs on the singles
+  component — and the report, `--json`, the freeze refusals and
+  `tests/test_functional.py` all consume it (the pytest gate no longer
+  re-spells the comparisons).
+- *Silent seg_mode fallback (medium):* `seg_mode="hsv"`/garbage was accepted
+  and silently ran bg_distance (Literal is static-only; a Wave-2.7 hazard for
+  stale overrides). `build_matcher_config` now validates mode *values* and
+  `get_segmenter` raises on unknown modes, matching `get_backend`/`get_engine`.
+- *Latent prepare/search mismatch:* prepare-time cfg fields (grid dims, crop,
+  calibration) are baked into `PreparedTemplate`; a differing `find_piece` cfg
+  silently did nothing. `prep_key` on the bundle + a guard in `find_piece` now
+  raise; the engine cache deliberately keeps full-cfg keying (documented:
+  duplicate engines are benign, subset keys risk stale reuse).
+- *Inertia/duplication sweep:* geometry docstrings de-staled ("origin (0,0)"
+  predates calibration); `ClassicalSegmenter`'s "Wave-1 starting references"
+  claim updated (constants since harness-checked); the dead
+  `_COARSE_TILTS_ALL` loser branch deleted (sweep verdict comment retains the
+  knowledge); geometry gained the vectorized px<->cell primitives and the
+  search's `_proximity_map` consumes them (single owner restored, still
+  pinned bit-identical); README/FEATURES stale "binary correlation"/"blurred
+  binary masks" bullets fixed and the dropped vismatch/AI-matching section
+  removed (its config keys now raise).
+- *Verified:* ruff clean; pytest 88 passed (10 new tests: calibration
+  rotation invariance + sample-value regression, vectorized-accessor parity,
+  seg_mode value strictness, prep-key guard); full gate PASS at 71 with
+  **bit-identical** singles scores/margins vs pre-fix — the fixes are
+  behaviour-neutral on the gate by construction (rotation-0 transforms are
+  identity; the grid math refactor is the same float ops).

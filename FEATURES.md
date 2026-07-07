@@ -41,7 +41,7 @@ A Gradio web application that uses computer vision to automatically identify whe
 ### Matching Algorithm Details
 1. **Background-Distance Segmentation**: The background colour is modelled from the photo's border band; each pixel's distance to it is thresholded, followed by morphological cleanup (no per-template colour ranges)
 2. **Knob-Aware Scaling**: Estimates correct template scale from grid cell dimensions and inferred tab/knob counts
-3. **Binary Correlation**: Multi-scale, multi-rotation normalized cross-correlation on blurred binary masks
+3. **Grayscale Correlation**: Multi-scale, multi-rotation masked CCOEFF correlation plus a soft grid-centre prior
 4. **Top-N Ranking**: Keeps several high-confidence candidates for review
 5. **Rotation Testing**: 4 cardinal directions (0°, 90°, 180°, 270°)
 6. **Interactive Visualization**: Zoomable Plotly plots for detailed match inspection

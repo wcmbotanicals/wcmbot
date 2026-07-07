@@ -93,10 +93,17 @@ class PreparedTemplate:
     Identity semantics (``eq=False`` + weakref support): a prepared template is
     an identity-bearing bundle, not a value — that lets ``matching.get_engine``
     memoize one engine per (template, cfg) without keeping the template alive.
+
+    ``prep_key`` records the cfg fields baked in at prepare time (grid dims,
+    crop, calibration — set by ``pipeline.prepare_template``); ``find_piece``
+    raises on a mismatch with its cfg, so a per-search override of a
+    prepare-time field can never silently do nothing. ``None`` (hand-built
+    synthetic bundles, e.g. unit tests) skips that guard.
     """
 
     rgb: np.ndarray  # cropped + rotated template, RGB
     grid: GridRegistration
+    prep_key: tuple | None = None
 
     @property
     def shape(self) -> tuple[int, int]:

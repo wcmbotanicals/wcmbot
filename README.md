@@ -37,7 +37,7 @@ The application uses an improved pipeline inspired by `1.py`:
 
 1. **Background-distance segmentation**: Models the background colour from the photo's border band and thresholds each pixel's distance to it (plus morphological cleanup) — no per-template colour tuning
 2. **Tab-aware scaling**: Estimates scale using puzzle grid cell sizes and inferred tab/tab counts
-3. **Binary template matching**: Runs multi-scale, multi-rotation correlation on binary patterns with top-N ranking
+3. **Grayscale template matching**: Runs multi-scale, multi-rotation masked correlation (gray CCOEFF) with a soft grid-centre prior and top-N ranking
 4. **Interactive diagnostics**: Displays multi-panel plots directly in the web UI with next/previous navigation
 
 ## Installation
@@ -212,67 +212,17 @@ wcmbot/
 - **Plotly**: Interactive zoomable/pannable visualizations
 - **pytest**: Testing framework
 - **Playwright**: Browser automation for E2E tests
-- **vismatch** (optional): AI-powered feature matching with 50+ deep learning models
 
 ## How the Matching Works
 
-The matcher supports two methods: **template matching** (default) and **AI-powered feature matching** (optional).
+The matcher uses a single committed classical method (an AI feature-matching engine is a reserved future seam, not shipped):
 
-### Template Matching (Default)
-
-The template matcher mirrors the performant notebook script:
+### Template Matching
 
 1. **Background-distance segmentation**: The background colour is modelled from the photo's border band; each pixel's distance to it is thresholded, followed by morphological cleanup and largest-component filtering (no per-template colour ranges)
 2. **Tab-aware scaling**: Estimates the correct template scale from grid cell dimensions and tab counts
-3. **Binary correlation**: Runs multi-scale, multi-rotation normalized cross-correlation on blurred binary masks with aggressive duplicate suppression
+3. **Grayscale correlation**: Multi-scale, multi-rotation masked CCOEFF correlation plus a soft grid-centre prior, with duplicate suppression
 4. **Top-N ranking**: Keeps several high-confidence candidates, attaches contours, and prepares data for plotting
-
-### AI-Powered Feature Matching (Optional)
-
-The AI matcher uses deep learning models from the [vismatch](https://github.com/gmberton/vismatch) library to find correspondences between puzzle pieces and the template. This method can offer similar or better performance in some cases, especially for pieces with complex textures or when traditional template matching struggles.
-
-**Features:**
-- Uses state-of-the-art feature matching models like SIFT-LightGlue
-- Automatically estimates piece location, rotation, and scale from keypoint matches
-- Raises an error if matching fails (no silent fallback)
-
-**Installation:**
-```bash
-# Install with AI matching support
-pip install -e ".[ai]"
-
-# Or for GPU acceleration
-pip install -e ".[gpu]"  # includes vismatch
-```
-
-**Usage:**
-```python
-from wcmbot.matcher import build_matcher_config, find_piece_in_template
-
-# Enable AI matching with SIFT-LightGlue
-config = build_matcher_config(overrides={
-    "use_ai_matching": True,
-    "ai_model": "sift-lightglue",  # or other vismatch models
-    "ai_device": "cpu",  # or "cuda" for GPU
-})
-
-payload = find_piece_in_template(
-    "piece.jpg",
-    "template.png",
-    tabs_x=1,
-    tabs_y=1,
-    matcher_config=config,
-)
-```
-
-**Available AI Models:**
-The vismatch library supports 50+ models including:
-- `sift-lightglue` (recommended starting point)
-- `superpoint-lightglue`
-- `disk-lightglue`
-- `dedode`
-- `loftr`
-- And many more (see [vismatch documentation](https://github.com/gmberton/vismatch))
 
 ### Configuration
 

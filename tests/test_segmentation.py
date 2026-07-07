@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import importlib.util
+from dataclasses import replace
 
 import cv2
 import numpy as np
 import pytest
 
-from wcmbot.config import build_matcher_config
+from wcmbot.config import SegmentationConfig, build_matcher_config
 from wcmbot.segmentation import (
     ClassicalSegmenter,
     RembgSegmenter,
@@ -92,6 +93,15 @@ def test_get_segmenter_selection():
     assert isinstance(
         get_segmenter(build_matcher_config({"seg_mode": "rembg"})), RembgSegmenter
     )
+
+
+def test_get_segmenter_unknown_mode_raises():
+    # Selection, not fallback: an unknown mode (the Literal is static-only, so
+    # a hand-built SegmentationConfig can carry one) must raise, not silently
+    # run bg_distance — same strictness as get_backend/get_engine.
+    cfg = replace(build_matcher_config(), segmentation=SegmentationConfig(mode="hsv"))
+    with pytest.raises(ValueError, match="Unknown seg_mode"):
+        get_segmenter(cfg)
 
 
 @pytest.mark.skipif(

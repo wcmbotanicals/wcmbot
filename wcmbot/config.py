@@ -32,7 +32,7 @@ parameter, and ``geometry`` registers the grid on the already-cropped image
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, replace
-from typing import Literal
+from typing import Literal, get_args
 
 # Grid defaults (per-template values come from the registry / overrides).
 COLS = 36
@@ -78,10 +78,13 @@ class GridCalibration:
     *die-cut* grid (Wave 2.6).
 
     ``offset_*`` shift the grid origin (px); ``pitch_*`` scale the cell size
-    (multiplicative; 1.0 = the naive extent/count). Both live in the registration
-    frame — i.e. after ``crop_border`` and the template rotation, at the rotation
-    each template is actually used at (0° for both shipped templates). Identity by
-    default, so an un-calibrated template registers exactly as before.
+    (multiplicative; 1.0 = the naive extent/count). Values are defined in the
+    template's **0° post-crop frame** — the frame the registry fits were
+    performed in. A template prepared at another cardinal rotation (sample's
+    registry ``default_rotation`` is 180) gets the value transformed by
+    ``geometry.rotate_calibration`` inside ``pipeline.prepare_template``; raw
+    values are only frame-correct at 0°. Identity by default, so an
+    un-calibrated template registers exactly as before.
 
     Derived by least-squares-fitting known-position pieces' matched core centres to
     their cells: grass on its 4 corner pieces (leakage-free, generalises to 58
@@ -155,7 +158,10 @@ def build_matcher_config(
     Segmentation fields are passed flat with a ``seg_`` prefix, e.g.
     ``{"seg_mode": "rembg"}`` or ``{"seg_open_iters": 1}`` — that is the *only*
     channel for segmentation overrides (no dict / ``SegmentationConfig`` dual
-    path). Unknown keys raise — there is no silent env-var or legacy-key tolerance.
+    path). Unknown keys raise — there is no silent env-var or legacy-key
+    tolerance — and so do unknown ``seg_mode`` *values*: ``Literal`` is
+    static-only, and a retired mode (``"hsv"``) silently degrading to
+    bg_distance would be a hidden fallback.
     """
     seg_kwargs: dict[str, object] = {}
     cal_kwargs: dict[str, object] = {}
@@ -165,6 +171,11 @@ def build_matcher_config(
             seg_key = key[len(_SEG_PREFIX) :]
             if seg_key not in _SEG_FIELDS:
                 raise ValueError(f"Unknown segmentation override: {key}")
+            if seg_key == "mode" and value not in get_args(SegMode):
+                raise ValueError(
+                    f"Unknown seg_mode: {value!r} "
+                    f"(valid: {', '.join(get_args(SegMode))})"
+                )
             seg_kwargs[seg_key] = value
         elif key.startswith(_CAL_PREFIX):
             cal_key = key[len(_CAL_PREFIX) :]

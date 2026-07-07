@@ -15,6 +15,7 @@ from wcmbot import (
     SegmentationConfig,
     build_matcher_config,
     config_for_spec,
+    find_piece,
     format_match_summary,
     load_template_registry,
     prepare_template,
@@ -68,6 +69,16 @@ def test_config_unknown_key_raises():
 def test_config_unknown_seg_key_raises():
     with pytest.raises(ValueError, match="Unknown segmentation override"):
         build_matcher_config({"seg_bogus": 1})
+
+
+def test_config_unknown_seg_mode_value_raises():
+    # Values are validated, not just key names: the Literal is static-only,
+    # and a retired mode silently running bg_distance would be a hidden
+    # fallback (hsv retired in Wave 2.7).
+    with pytest.raises(ValueError, match="Unknown seg_mode"):
+        build_matcher_config({"seg_mode": "hsv"})
+    with pytest.raises(ValueError, match="Unknown seg_mode"):
+        build_matcher_config({"seg_mode": "banana"})
 
 
 def test_config_unknown_cal_key_raises():
@@ -180,6 +191,43 @@ def test_prepare_template_crops_rotates_registers():
     # a 90° cardinal rotation swaps the cropped extent's H/W
     rotated = prepare_template(template_bgr, cfg, rotation=90)
     assert rotated.shape == (110, 86)
+
+
+def test_prepare_template_rotates_calibration():
+    # Registry calibrations are fit in the 0° post-crop frame; preparing at 180
+    # (sample_puzzle's registry default_rotation) must transform them — applying
+    # the raw offsets there would mis-place the grid by ~(5, 3)px on sample.
+    cfg = build_matcher_config(
+        {
+            "cols": 36,
+            "rows": 28,
+            "grid_cal_offset_x": 9.25,
+            "grid_cal_offset_y": 4.74,
+            "grid_cal_pitch_x": 0.9917,
+            "grid_cal_pitch_y": 0.995,
+        }
+    )
+    template_bgr = np.zeros((1260, 1620, 3), np.uint8)
+    at0 = prepare_template(template_bgr, cfg)
+    assert (at0.grid.origin_x, at0.grid.origin_y) == pytest.approx((9.25, 4.74))
+    at180 = prepare_template(template_bgr, cfg, rotation=180)
+    assert at180.grid.origin_x == pytest.approx(1620 * (1 - 0.9917) - 9.25)
+    assert at180.grid.origin_y == pytest.approx(1260 * (1 - 0.995) - 4.74)
+    # 90/270 with a fitted calibration is unsupported (register_grid does not
+    # transpose the grid) — loud error, not a silently wrong grid.
+    with pytest.raises(ValueError, match="90/270"):
+        prepare_template(template_bgr, cfg, rotation=90)
+
+
+def test_find_piece_rejects_mismatched_prepare_cfg():
+    # Prepare-time cfg fields (grid dims/crop/calibration) are baked into the
+    # PreparedTemplate; a find_piece cfg that changes one would silently do
+    # nothing, so the prep_key guard raises instead.
+    cfg = build_matcher_config()
+    prepared = prepare_template(np.zeros((280, 360, 3), np.uint8), cfg)
+    mismatched = build_matcher_config({"grid_cal_offset_x": 5.0})
+    with pytest.raises(ValueError, match="re-prepare"):
+        find_piece(np.zeros((40, 40, 3), np.uint8), prepared, mismatched)
 
 
 # --- payload --------------------------------------------------------------- #

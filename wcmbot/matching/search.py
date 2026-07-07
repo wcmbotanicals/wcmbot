@@ -79,7 +79,6 @@ _MIN_PATTERN_PX = 8  # degenerate-scale guard
 _COARSE_FACTOR = 0.5  # coarse field downscale
 _COARSE_TOP_K = 6  # spatially-distinct (rot, location) candidates refined
 _ROI_PAD_PX = 16  # full-res refine window pad around the mapped coarse TL
-_COARSE_TILTS_ALL = True  # coarse sweeps all tilts (see sweep verdict above)
 # Per-combo candidate count fed to the selection/top list (before dedup).
 _COMBO_CANDIDATES = 12
 # Duplicate suppression: candidates whose core centres are closer than
@@ -157,27 +156,17 @@ def _proximity_map(
     exact float core positions ``(x0 + core_off, y0 + core_off)``.
 
     Separable by construction — the distance to the containing cell's centre
-    decomposes into a per-column dx and per-row dy (same floor/clamp
-    semantics as ``geometry.px_to_cell``) — so the full map costs two 1-D
-    passes + one outer ``hypot``. No interpolation anywhere: resampling a
-    cone-shaped surface would err ~1e-3-scale in score, real money against
-    piece_3's ~0.011 margin."""
+    decomposes into a per-column dx and per-row dy via geometry's vectorized
+    px<->cell primitives (the single home of that formula) — so the full map
+    costs two 1-D passes + one outer ``hypot``. No interpolation anywhere:
+    resampling a cone-shaped surface would err ~1e-3-scale in score, real
+    money against piece_3's ~0.011 margin."""
     ox, oy = float(core_off[0]), float(core_off[1])
     rh, rw = res_shape
     xs = np.arange(rw, dtype=np.float64) + ox
     ys = np.arange(rh, dtype=np.float64) + oy
-    cols = np.clip(
-        np.floor((xs - grid.origin_x) / grid.cell_w).astype(np.int64) + 1,
-        1,
-        grid.cols,
-    )
-    rows = np.clip(
-        np.floor((ys - grid.origin_y) / grid.cell_h).astype(np.int64) + 1,
-        1,
-        grid.rows,
-    )
-    dx = xs - (grid.origin_x + (cols - 0.5) * grid.cell_w)
-    dy = ys - (grid.origin_y + (rows - 0.5) * grid.cell_h)
+    dx = xs - grid.col_center_x(grid.col_of_x(xs))
+    dy = ys - grid.row_center_y(grid.row_of_y(ys))
     max_dist = 0.5 * float(np.hypot(grid.cell_w, grid.cell_h))
     prox = 1.0 - np.hypot(dx[None, :], dy[:, None]) / max_dist
     return np.clip(prox, 0.0, 1.0)
@@ -290,10 +279,11 @@ class ClassicalEngine:
             )
             return [(m, float(tilt)) for m in matches]
 
+        # Coarse and refine both sweep ALL tilts (the tilt-0-only coarse
+        # variant was measured and lost — see the sweep verdict above).
         tilts = _tilt_angles(cfg)
-        coarse_tilts = tilts if _COARSE_TILTS_ALL else [0.0]
         for rot in cfg.rotations:
-            for tilt in tilts:  # refine sweeps all tilts; superset of coarse
+            for tilt in tilts:
                 _prep(rot, tilt)
 
         # ---- coarse localization: whole downscaled field, every combo ---- #
@@ -306,7 +296,7 @@ class ClassicalEngine:
                     )
                 )
                 for rot in cfg.rotations
-                for tilt in coarse_tilts
+                for tilt in tilts
                 for scale in coarse_scales
             ]
         )

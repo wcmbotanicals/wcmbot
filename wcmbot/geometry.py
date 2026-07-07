@@ -2,11 +2,19 @@
 
 **Wave-1 (agent B).** Maps the known ``cols×rows`` grid onto the template. The
 non-puzzle border is stripped **upstream** by ``imaging.crop_border`` (see
-``config.crop_x``/``crop_y``), so this registers the grid over the full given
-(already-cropped) extent — origin ``(0, 0)`` — honouring the template's
-**non-uniform aspect** (cell width != cell height in general). Also exposes the
-core-side -> scale relation the normalizer uses (one core side ≈ one grid cell).
-``crop_*`` is NOT consumed here.
+``config.crop_x``/``crop_y``), so this registers the grid over the given
+(already-cropped) extent — naive origin ``(0, 0)`` and extent-division cell
+size, then corrected by the per-template ``GridCalibration`` (Wave 2.6:
+origin = offset, cell ×= pitch — both shipped templates carry non-zero
+offsets, so a calibrated origin is the norm, not the exception). Honours the
+template's **non-uniform aspect** (cell width != cell height in general) and
+exposes the core-side -> scale relation the normalizer uses (one core side ≈
+one grid cell). ``crop_*`` is NOT consumed here.
+
+This module is the single owner of px<->cell math: the scalar accessors
+(``px_to_cell``/``cell_center``) and the vectorized ones
+(``col_of_x``/``row_of_y``/``col_center_x``/``row_center_y``, used by the
+search's proximity lattice) share one formula by construction.
 
 No grandfathered constants: any tolerance/weight is re-derived or harness-chosen.
 """
@@ -17,7 +25,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .config import MatcherConfig
+from .config import GridCalibration, MatcherConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,58 +34,124 @@ class GridRegistration:
 
     cols: int
     rows: int
-    cell_w: float  # px per column (template interior width / cols)
-    cell_h: float  # px per row (template interior height / rows)
-    origin_x: float  # grid origin x in (cropped) template px — normally 0
-    origin_y: float
+    cell_w: float  # px per column (pitch-corrected template width / cols)
+    cell_h: float  # px per row (pitch-corrected template height / rows)
+    origin_x: float  # grid origin x in (cropped, rotated) template px — the
+    origin_y: float  # calibration offset (0 only for an uncalibrated template)
 
+    # -- vectorized primitives (the one home of the px<->cell formula) -- #
+    def col_of_x(self, xs: np.ndarray) -> np.ndarray:
+        """Vectorized x -> 1-indexed column containing it, clamped to the grid."""
+        cols = np.floor((xs - self.origin_x) / self.cell_w).astype(np.int64) + 1
+        return np.clip(cols, 1, self.cols)
+
+    def row_of_y(self, ys: np.ndarray) -> np.ndarray:
+        """Vectorized y -> 1-indexed row containing it, clamped to the grid."""
+        rows = np.floor((ys - self.origin_y) / self.cell_h).astype(np.int64) + 1
+        return np.clip(rows, 1, self.rows)
+
+    def col_center_x(self, cols: np.ndarray) -> np.ndarray:
+        """Vectorized 1-indexed column -> x pixel centre."""
+        return self.origin_x + (cols - 0.5) * self.cell_w
+
+    def row_center_y(self, rows: np.ndarray) -> np.ndarray:
+        """Vectorized 1-indexed row -> y pixel centre."""
+        return self.origin_y + (rows - 0.5) * self.cell_h
+
+    # -- scalar accessors (delegate to the vectorized formula) -- #
     def cell_center(self, row: int, col: int) -> tuple[float, float]:
         """1-indexed (row, col) -> (x, y) pixel centre."""
-        x = self.origin_x + (col - 0.5) * self.cell_w
-        y = self.origin_y + (row - 0.5) * self.cell_h
-        return (x, y)
+        return (
+            float(self.col_center_x(np.float64(col))),
+            float(self.row_center_y(np.float64(row))),
+        )
 
     def cell_centers(self) -> np.ndarray:
         """All cell centres as an (rows*cols, 2) float array of (x, y),
         row-major (row outer, col inner) so index ``(r-1)*cols + (c-1)`` is the
         centre of 1-indexed cell ``(r, c)``."""
-        cols = np.arange(1, self.cols + 1, dtype=np.float64)
-        rows = np.arange(1, self.rows + 1, dtype=np.float64)
-        xs = self.origin_x + (cols - 0.5) * self.cell_w
-        ys = self.origin_y + (rows - 0.5) * self.cell_h
+        xs = self.col_center_x(np.arange(1, self.cols + 1, dtype=np.float64))
+        ys = self.row_center_y(np.arange(1, self.rows + 1, dtype=np.float64))
         gx, gy = np.meshgrid(xs, ys)  # both (rows, cols)
         return np.stack([gx.ravel(), gy.ravel()], axis=1)
 
     def px_to_cell(self, x: float, y: float) -> tuple[int, int]:
         """Pixel -> 1-indexed (row, col) of the cell containing it, clamped to
         the grid."""
-        col = int(np.floor((x - self.origin_x) / self.cell_w)) + 1
-        row = int(np.floor((y - self.origin_y) / self.cell_h)) + 1
-        col = min(max(col, 1), self.cols)
-        row = min(max(row, 1), self.rows)
+        col = int(self.col_of_x(np.float64(x)))
+        row = int(self.row_of_y(np.float64(y)))
         return (row, col)
 
 
+def rotate_calibration(
+    cal: GridCalibration, rotation: int, unrotated_shape: tuple[int, int]
+) -> GridCalibration:
+    """Map a calibration fit in the template's 0° (post-crop) frame into the
+    frame after a **clockwise** cardinal rotation of that image (the registry
+    calibrations are all fit at 0°: sample over its rotation-0 singles, grass
+    over its rotation-0 corner anchors).
+
+    The calibrated grid spans ``[offset, offset + pitch·extent]`` per axis;
+    rotating the image maps that box's corners, and the box's new min-corner
+    is the rotated frame's offset (pitches are axis-length ratios, so 180°
+    keeps them and 90°/270° would swap them). ``unrotated_shape`` is the
+    (H, W) of the 0°-frame image the calibration was fit on.
+
+    90°/270° with a non-identity calibration raise: ``register_grid`` keeps
+    ``cfg.cols`` on the x-axis for every rotation (it does not transpose the
+    grid), so a fitted calibration cannot be expressed in those frames —
+    supporting that needs grid transposition first, and no shipped template
+    uses it (registry rotations are 0 and 180). Loud, not silently wrong.
+    """
+    rotation = int(rotation) % 360
+    if rotation not in (0, 90, 180, 270):
+        raise ValueError(f"rotation must be a multiple of 90, got {rotation}")
+    if cal == GridCalibration():  # identity is rotation-invariant
+        return cal
+    if rotation == 0:
+        return cal
+    if rotation == 180:
+        h, w = unrotated_shape
+        return GridCalibration(
+            offset_x=w * (1.0 - cal.pitch_x) - cal.offset_x,
+            offset_y=h * (1.0 - cal.pitch_y) - cal.offset_y,
+            pitch_x=cal.pitch_x,
+            pitch_y=cal.pitch_y,
+        )
+    raise ValueError(
+        "rotate_calibration: 90/270 template rotation with a non-identity "
+        "calibration is unsupported (register_grid does not transpose "
+        "cols/rows across rotations) — fit the calibration at the used "
+        "rotation or add grid transposition first"
+    )
+
+
 def register_grid(
-    template_shape: tuple[int, int], cfg: MatcherConfig
+    template_shape: tuple[int, int],
+    cfg: MatcherConfig,
+    *,
+    calibration: GridCalibration | None = None,
 ) -> GridRegistration:
     """Build the grid registration for a (already border-cropped) template of
     shape (H, W). The naive cell size is the extent / (cols, rows) with origin
     ``(0, 0)`` — ``cfg.crop_x``/``crop_y`` are consumed upstream by
     ``imaging.crop_border``, not here.
 
-    ``cfg.calibration`` (Wave 2.6) then applies a per-template die-cut correction:
+    The calibration (Wave 2.6) then applies a per-template die-cut correction:
     ``origin = (offset_x, offset_y)`` and ``cell *= (pitch_x, pitch_y)``. Identity
     by default, so an un-calibrated template registers exactly as before (naive
-    division, origin 0). The correction is in *this* (post-crop, post-rotation)
-    frame — the shipped calibrations were fit at each template's used rotation (0°).
+    division, origin 0). The correction is in *this* frame: registry values are
+    fit in the 0° post-crop frame, so a rotated preparation must pass the
+    :func:`rotate_calibration`-transformed value via ``calibration`` (as
+    ``pipeline.prepare_template`` does); ``cfg.calibration`` raw is only correct
+    at rotation 0.
     """
     h, w = int(template_shape[0]), int(template_shape[1])
     if w <= 0 or h <= 0:
         raise ValueError(f"template_shape must be positive, got {template_shape}")
     if cfg.cols <= 0 or cfg.rows <= 0:
         raise ValueError(f"grid must be positive, got cols={cfg.cols} rows={cfg.rows}")
-    cal = cfg.calibration
+    cal = cfg.calibration if calibration is None else calibration
     return GridRegistration(
         cols=cfg.cols,
         rows=cfg.rows,

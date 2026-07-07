@@ -66,6 +66,12 @@ class MatchEngine(Protocol):
 # build is the expensive part, and multipiece solves 25-28 pieces against the
 # same template — without memoization each find_piece call would rebuild it.
 # Weak keying means dropping the PreparedTemplate drops its engines too.
+# The inner key is the FULL cfg, deliberately conservative: cfgs differing only
+# in prepare-time fields (crop/grid/calibration — baked into the template, not
+# consumed here) build duplicate engines with identical fields, which is
+# harmless; keying on a consumed-subset would risk silently reusing a stale
+# engine when a new cfg field is added. The prepare/search mismatch itself is
+# caught loudly by find_piece's prep_key guard.
 _ENGINE_CACHE: WeakKeyDictionary[PreparedTemplate, dict[MatcherConfig, MatchEngine]] = (
     WeakKeyDictionary()
 )

@@ -176,8 +176,8 @@ def fill_holes(mask01: np.ndarray) -> np.ndarray:
 class ClassicalSegmenter:
     """Bg-distance segmentation producing a clean single-piece mask:
     :func:`foreground_mask` -> keep-largest-component -> fill holes -> light
-    contour smoothing. Kernel sizes/iters come from ``cfg.segmentation`` and are
-    Wave-1 starting references (harness re-derives in Wave 2)."""
+    contour smoothing. Kernel sizes/iters come from ``cfg.segmentation``
+    (harness-checked defaults — see ``config.SegmentationConfig``)."""
 
     def mask(self, image_bgr: np.ndarray, cfg: MatcherConfig) -> np.ndarray:
         fg = foreground_mask(image_bgr, cfg)
@@ -230,7 +230,12 @@ def mask_boundary(mask01: np.ndarray) -> np.ndarray:
 
 def get_segmenter(cfg: MatcherConfig) -> Segmenter:
     """Resolve the segmenter for ``cfg.segmentation.mode`` (selection, not
-    fallback). ``rembg`` mode requires the optional dependency."""
-    if cfg.segmentation.mode == "rembg":
+    fallback — an unknown mode raises rather than silently running
+    bg_distance, matching ``get_backend``/``get_engine``; the ``SegMode``
+    ``Literal`` is static-only). ``rembg`` requires the optional dependency."""
+    mode = cfg.segmentation.mode
+    if mode == "rembg":
         return RembgSegmenter()
-    return ClassicalSegmenter()
+    if mode == "bg_distance":
+        return ClassicalSegmenter()
+    raise ValueError(f"Unknown seg_mode: {mode!r} (valid: bg_distance, rembg)")

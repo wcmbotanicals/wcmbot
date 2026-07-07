@@ -25,7 +25,7 @@ import cv2
 import numpy as np
 
 from .config import MatcherConfig, build_matcher_config
-from .geometry import register_grid
+from .geometry import register_grid, rotate_calibration
 from .imaging import (
     bgr_to_rgb,
     crop_border,
@@ -45,6 +45,14 @@ from .segmentation import get_segmenter
 _MIN_DESKEW_DEG = 0.1
 
 
+def _prep_cfg_key(cfg: MatcherConfig) -> tuple:
+    """The cfg fields consumed at *prepare* time (baked into the
+    ``PreparedTemplate``): grid dims, border crop, calibration. ``find_piece``
+    compares this against the prepared bundle so a prepare/search cfg mismatch
+    raises instead of silently searching under the template's stale values."""
+    return (cfg.cols, cfg.rows, cfg.crop_x, cfg.crop_y, cfg.calibration)
+
+
 def prepare_template(
     template_bgr: np.ndarray,
     cfg: MatcherConfig,
@@ -56,12 +64,21 @@ def prepare_template(
     Resolves all template-side, piece-independent work at the boundary so every
     piece can match against the returned bundle without redoing it. ``rotation``
     is a cardinal multiple of 90 (singles use 0; multipiece passes the template's
-    registry ``default_rotation``). The result is **representation-independent**:
-    the correlation field is owned/built by the engine from ``rgb``.
+    registry ``default_rotation``). ``cfg.calibration`` is defined in the 0°
+    post-crop frame (where the registry fits were performed), so it is
+    rotation-transformed here before registration (identity at 0°/for
+    uncalibrated templates — see ``geometry.rotate_calibration``). The result is
+    **representation-independent**: the correlation field is owned/built by the
+    engine from ``rgb``.
     """
     cropped = crop_border(template_bgr, cfg.crop_x, cfg.crop_y)
     rgb = bgr_to_rgb(rotate_quadrant(cropped, rotation))
-    return PreparedTemplate(rgb=rgb, grid=register_grid(rgb.shape[:2], cfg))
+    cal = rotate_calibration(cfg.calibration, rotation, cropped.shape[:2])
+    return PreparedTemplate(
+        rgb=rgb,
+        grid=register_grid(rgb.shape[:2], cfg, calibration=cal),
+        prep_key=_prep_cfg_key(cfg),
+    )
 
 
 def _level_piece(
@@ -90,6 +107,13 @@ def find_piece(
     segment -> normalize -> deskew-level -> crop to the mask -> engine search.
     One committed method per stage; no fallbacks.
     """
+    if template.prep_key is not None and template.prep_key != _prep_cfg_key(cfg):
+        raise ValueError(
+            "find_piece: cfg's template-side fields (cols/rows, crop, "
+            "calibration) differ from those the template was prepared with — "
+            "these are baked in at prepare_template time, so overriding them "
+            "per-search silently does nothing; re-prepare with this cfg"
+        )
     piece_bgr = to_bgr(piece_bgr)
     mask = get_segmenter(cfg).mask(piece_bgr, cfg)
     norm = normalize_piece(mask)

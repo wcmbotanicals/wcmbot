@@ -405,22 +405,29 @@ def _anchor_regressed(r: SingleResult, base: float | None) -> bool:
     )
 
 
-def _gate_verdict(
+def gate_verdict(
     singles: list[SingleResult],
     multi: list[GridResult],
     baseline: dict[tuple[str, str], float],
     record: dict | None,
 ) -> dict:
-    """The gate verdict as pure data (shared by the human report and --json).
+    """The gate verdict as pure data — the ONE implementation of the ratchet
+    semantics (the human report, --json, --freeze-baseline's refusals and the
+    pytest gate all consume it; nothing re-spells the comparisons).
 
     The hard gate is CORRECTNESS as an **aggregate ratchet** (user decision,
-    Wave 2.5): ``total_correct`` over all gate cases (singles exact +
-    multipiece set-match) must meet or beat the frozen record, alongside the
-    per-grid multipiece minima + tab floor. Singles-only runs ratchet on the
-    singles component alone. Before any record is frozen the gate falls back
-    to all-singles-exact. The baseline anchor guards against silent
-    match-quality drops on top; the top1-top2 margin is reported per piece
-    as the confidence signal; failing cases are named in the report.
+    Wave 2.5 — overall matches outrank subsets): on a FULL run,
+    ``total_correct`` over all gate cases (singles exact + multipiece
+    set-match) must meet or beat the frozen record, alongside the per-grid
+    multipiece minima + tab floor. The singles component is reported but does
+    NOT gate a full run — a change trading one single for two multipiece
+    correct (net +1) passes, exactly as the re-spec intends. Singles-only
+    runs (``--singles``) have no total, so they ratchet on the singles
+    component alone (``singles_gated`` says which regime applied). Before any
+    record is frozen the gate falls back to all-singles-exact. The baseline
+    anchor guards against silent match-quality drops on top; the top1-top2
+    margin is reported per piece as the confidence signal; failing cases are
+    named in the report.
     """
     n_ok = sum(r.status == "ok" for r in singles)
     n_err = sum(r.status == "error" for r in singles)
@@ -436,11 +443,18 @@ def _gate_verdict(
     total = n_ok + sum(r.correct for r in multi) if multi else None
     total_floor = record["total_correct"] if (record and multi) else None
     gate_total = total_floor is None or total >= total_floor
-    passed = gate_singles and multi_all_pass and gate_total and not anchor_regressions
+    singles_gated = not multi  # only --singles runs gate on the component
+    passed = (
+        (gate_singles if singles_gated else True)
+        and multi_all_pass
+        and gate_total
+        and not anchor_regressions
+    )
     return {
         "singles_exact": n_ok,
         "singles_total": len(singles),
         "singles_floor": singles_floor,
+        "singles_gated": singles_gated,
         "singles_tabs_ok": sum(bool(r.tabs_ok) for r in singles),
         "total_correct": total,
         "total_floor": total_floor,
@@ -456,7 +470,7 @@ def _gate_verdict(
 def _report_singles(
     results: list[SingleResult], baseline: dict[tuple[str, str], float]
 ) -> None:
-    """Report single-piece results (see ``_gate_verdict`` for the gate logic).
+    """Report single-piece results (see ``gate_verdict`` for the gate logic).
 
     * the absolute top-1 ``score`` is anchored against ``baseline.csv``
       (frozen from a gate-green run of the adopted combo, so the comparison
@@ -575,8 +589,9 @@ def main(argv: list[str] | None = None) -> int:
         "--freeze-baseline",
         action="store_true",
         help="write eval/baseline.csv + baseline_gate.json from this run — "
-        "full runs only, and refused unless the gate passes (meet-or-beat "
-        "the ratchet); anchors a new accepted combo deliberately",
+        "full runs only, and refused unless the hard gate holds (per-grid "
+        "floors + aggregate total meet-or-beat; the score anchor warns "
+        "rather than refuses); anchors a new accepted combo deliberately",
     )
     ap.add_argument(
         "--override",
@@ -619,7 +634,7 @@ def main(argv: list[str] | None = None) -> int:
     record = load_gate_record()
     singles = run_singles(overrides, jitter_px=args.jitter)
     multi = [] if args.singles else run_multipiece(overrides)
-    verdict = _gate_verdict(singles, multi, baseline, record)
+    verdict = gate_verdict(singles, multi, baseline, record)
 
     if args.json:
         # One parseable JSON document on stdout, nothing else (notices below
@@ -647,11 +662,20 @@ def main(argv: list[str] | None = None) -> int:
                 "  ERRORS during evaluation — gate cannot pass (see ERR lines above)."
             )
         else:
-            print(
-                f"  singles: {'PASS' if verdict['gate_singles'] else 'FAIL'} "
-                f"({verdict['singles_exact']}/{verdict['singles_total']} exact, "
-                f"ratchet >= {verdict['singles_floor']})"
-            )
+            if verdict["singles_gated"]:
+                print(
+                    f"  singles: {'PASS' if verdict['gate_singles'] else 'FAIL'} "
+                    f"({verdict['singles_exact']}/{verdict['singles_total']} exact, "
+                    f"ratchet >= {verdict['singles_floor']})"
+                )
+            else:
+                # Full runs gate on the aggregate (overall matches outrank
+                # subsets) — the singles count is informational here.
+                print(
+                    f"  singles: {verdict['singles_exact']}/"
+                    f"{verdict['singles_total']} exact "
+                    f"(informational — full runs gate on the total)"
+                )
             print(
                 f"  multipiece (per-grid min + tab floor): "
                 f"{'PASS' if verdict['gate_multipiece'] else 'FAIL'}"
