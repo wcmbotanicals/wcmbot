@@ -1,7 +1,6 @@
+# HuggingFace Spaces install path (the gradio SDK provides gradio itself;
+# listing it here keeps local `pip install -r` runs equivalent). Keep in sync
+# with pyproject.toml [project.dependencies].
 gradio
 numpy
-opencv-python
-Pillow
-plotly
-onnxruntime
-rembg
+opencv-python-headless

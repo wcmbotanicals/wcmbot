@@ -17,7 +17,6 @@ from .pipeline import (
     find_piece,
     find_piece_in_template,
     prepare_template,
-    render_primary_views,
 )
 from .templates import (
     TemplateRegistry,
@@ -25,6 +24,7 @@ from .templates import (
     config_for_spec,
     load_template_registry,
 )
+from .viz import render_primary_views
 
 __version__ = _version.get_versions()["version"]
 

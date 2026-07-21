@@ -5,6 +5,7 @@ colorFrom: gray
 colorTo: red
 sdk: gradio
 sdk_version: 6.1.0
+python_version: "3.12"
 app_file: app.py
 pinned: false
 license: gpl-3.0
@@ -13,258 +14,171 @@ short_description: It's the WCMBot
 
 # 🧩 WCMBot
 
-A Gradio web application that helps solve jigsaw puzzles by identifying where individual pieces fit in a template image using computer vision techniques.
+A Gradio web application that helps solve jigsaw puzzles: upload a photo of a
+puzzle piece (or a spread of pieces) and WCMBot identifies each piece's grid
+cell `(row, col)` and rotation in a known puzzle template image using computer
+vision. It is a piece-to-template *localizer*, not an edge-to-edge assembler.
 
 ## Features
 
-- **Upload puzzle piece images** and automatically find their position in the template
-- **Multiple matching methods**: Choose between traditional template matching or AI-powered feature matching (SIFT-LightGlue, etc.)
-- **Automatic tab/tab inference** (no manual input required)
-- **Multi-match visualization** with the same diagnostic subplots as the CLI workflow
-- **Zoomable/pannable plots** using Plotly for interactive exploration of match results
-- **Confidence scoring** for match quality
-- **Grid overlay on template** showing row and column numbers (enabled by default) with customizable display
-- **Multipiece mode (batch)**: upload a photo containing multiple pieces and solve them in sequence
-- **Export template grids** to high-quality PNG images with configurable DPI and rotation support
-- **Template rotation** in 90° increments for different puzzle orientations
-- **Interactive Gradio interface** with modern UI/UX
-- **HuggingFace Spaces ready**
-- **Fully tested** with Playwright E2E tests
+- **Upload piece photos** and automatically find their position in the template
+- **Automatic tab counting, deskew and scale** inferred deterministically from
+  the piece outline (no manual input)
+- **Multipiece mode (batch)**: detect every piece in one upload and solve them
+  in sequence, streamed as they finish
+- **Placement confirmation views**: the piece rotated to its matched
+  orientation beside an outline of its matched template region
+- **Candidate cycling** per piece when several placements score closely
+- **Grid overlay** with row/column numbers (toggleable), plus template rotation
+- **Export template grids** to print-ready, DPI-tagged PNG via
+  `python -m wcmbot.cli.export_grid`
+- **HuggingFace Spaces ready** (CPU-only deployment is the reference target)
 
-## How It Works
+## How it works
 
-The application uses an improved pipeline inspired by `1.py`:
+One committed classical method per stage (no fallbacks; an AI feature-matching
+engine is a reserved future seam, not shipped):
 
-1. **Background-distance segmentation**: Models the background colour from the photo's border band and thresholds each pixel's distance to it (plus morphological cleanup) — no per-template colour tuning
-2. **Tab-aware scaling**: Estimates scale using puzzle grid cell sizes and inferred tab/tab counts
-3. **Grayscale template matching**: Runs multi-scale, multi-rotation masked correlation (gray CCOEFF) with a soft grid-centre prior and top-N ranking
-4. **Interactive diagnostics**: Displays multi-panel plots directly in the web UI with next/previous navigation
+1. **Background-distance segmentation** — the background is modelled from the
+   photo's border band (quadratic Lab trend surface + Mahalanobis distance) and
+   thresholded; zero per-template colour tuning.
+2. **Contour normalization** — a turning-angle corner signature on the clean
+   mask boundary yields the piece's corners, deskew angle, core size (→ scale)
+   and per-side flat/tab/hole classification.
+3. **Grayscale correlation search** — a coarse-pyramid + ROI-refined,
+   multi-rotation masked CCOEFF correlation over the template, combined with a
+   soft grid-cell-centre prior and a per-template die-cut grid calibration.
+4. **Ranked candidates** — the top placements (with outlines) are kept for
+   review in the UI.
+
+Correctness is pinned by a frozen ground-truth gate (73 labelled cases) run via
+`python -m eval.harness` — see `reimplementation_plan.md` for the full history.
 
 ## Installation
 
 ### Prerequisites
 
-- Python 3.10 or higher
-- Either:
-	- `uv` (recommended), or
-	- `pip`
+- Python 3.12+
+- Either `uv` (recommended) or `pip`
 
 ### Setup
 
-1. Clone the repository:
 ```bash
 git clone https://github.com/wcmbotanicals/wcmbot.git
 cd wcmbot
-```
 
-2. Install dependencies:
-```bash
 # Recommended
 uv sync --extra dev
 
 # Or with pip
 pip install -e ".[dev]"
+
+# For E2E browser tests
+playwright install chromium
 ```
 
-3. Install Playwright browsers (for testing):
-```bash
-playwright install
-```
+Optional extras: `rembg` (U²-Net segmentation mode), `gpu` (Torch correlation
+backend — parity-checked, but measured *slower* than the OpenCV CPU path on
+current hardware; it exists as the GPU seam for future deployments).
 
 ## Usage
 
-### Running the Gradio App
+### Running the Gradio app
 
-Simply run:
 ```bash
-uv run python app.py
-```
+uv run python -m wcmbot.app.main        # or: python app.py
 
-Or, if you installed with pip:
-```bash
-python app.py
-```
-
-The app will launch the Gradio interface in your browser.
-
-Optional flags:
-```bash
 # Make accessible on your LAN (binds 0.0.0.0)
-uv run python app.py --accessible
+uv run python -m wcmbot.app.main --accessible
 
-# Enable Torch acceleration (uses MPS/CUDA if available)
-uv run python app.py --gpu
+# Torch backend (CUDA/MPS) — the GPU seam, not a speed switch
+uv run python -m wcmbot.app.main --gpu
 ```
+
+### Using the interface
+
+1. **View the template** — displayed with a numbered grid overlay (toggle in
+   Settings, along with template choice and rotation)
+2. **Upload a photo** — matching runs automatically on upload (the button
+   re-runs it); multipiece mode streams results piece by piece
+3. **Read the placement** — row/column/rotation per piece, with a colour-coded
+   table and numbered outlines on the template in batch mode
+4. **Confirm visually** — each piece is shown rotated next to a tight,
+   outline-only zoom of its matched region
+5. **Cycle candidates** — per-piece Prev/Next controls step through the ranked
+   alternatives; diagnostic panels (mask + correlation imagery) are available
+   for single-piece mode
 
 ### Running with Docker
 
-The project includes a Dockerfile configured for GPU support. To build and run the Docker image:
-
-1. **Build the Docker image**:
 ```bash
 docker build -t wcmbot .
+docker run -p 7860:7860 wcmbot
 ```
 
-2. **Run the Docker container with GPU support**:
-```bash
-docker run --gpus all -p 7860:7860 wcmbot
-```
+The image is CPU-only (the committed pipeline is OpenCV-on-CPU; ~1 s per
+piece) and runs in accessible mode by default.
 
-This will:
-- Enable all available GPUs with `--gpus all`
-- Map port 7860 from the container to your host machine (access the app at `http://localhost:7860`)
-- Run the app in accessible mode by default
-
-**Prerequisites for Docker GPU support:**
-- Docker with NVIDIA Container Toolkit installed ([installation guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html))
-- NVIDIA GPU with CUDA support
-
-### Using the Interface
-
-1. **View the template** - The puzzle template is displayed on the right side with a grid overlay showing row and column numbers
-2. **Toggle grid** - Enable/disable the grid overlay using the "Show Grid" checkbox in the Settings accordion
-3. **Upload a piece** - Click the upload area or drag and drop a puzzle piece image
-4. **Find the match** - Matching runs automatically after upload (or click "Find Piece Location")
-5. **View results** - See the highlighted position on the template with confidence score
-6. **Explore matches** - Use zoomable/pannable Plotly views to inspect match details and navigate between top matches
-7. **Rotate template** - Use the template rotation control to view the puzzle in different orientations (90° increments)
-
-Multipiece mode:
-- Enable "Multipiece mode (batch)" to detect multiple pieces in one upload and solve them in sequence.
-- Use the per-piece "Next candidate" controls to cycle candidate placements per detected piece.
-
-### Exporting Template Grids
-
-Use the `export_template_grid.py` script to export high-quality PNG images of puzzle templates with grids:
+### Exporting template grids
 
 ```bash
-# Export a template at default DPI (150) with default rotation
-python export_template_grid.py sample_puzzle
+# Export at default DPI (150) with the template's default rotation
+python -m wcmbot.cli.export_grid sample_puzzle
 
-# Export with custom DPI
-python export_template_grid.py sample_puzzle --dpi 100
+# Custom DPI / rotation / output path
+python -m wcmbot.cli.export_grid grass_puzzle --dpi 300 --rotation 90 --output out.png
 
-# Export with rotation (0, 90, 180, or 270 degrees)
-python export_template_grid.py sample_puzzle --rotation 90
-
-# Export to a custom location
-python export_template_grid.py sample_puzzle --output ~/my_templates/
-
-# List all available templates
-python export_template_grid.py --list
+# List available templates
+python -m wcmbot.cli.export_grid --list
 ```
 
-The script automatically calculates the physical dimensions based on the `export_width_cm` parameter in your template configuration.
+The export is sized from the template's `export_width_cm` registry value and
+embeds the DPI in the PNG so it prints at true physical size.
 
 ### HuggingFace Spaces
 
-To deploy to HuggingFace Spaces:
-
-1. Create a new Space on HuggingFace
-2. Push this repository to the Space
-3. The `app.py` file will automatically be detected and run
+Push the repository to a Space; `app.py` is the Spaces entry point and
+`requirements.txt` the dependency list. The CPU pipeline is the reference
+deployment.
 
 ## Testing
 
-The project includes comprehensive E2E test coverage using Playwright:
-
-### Run E2E Tests
-
 ```bash
-pytest test_gradio.py -v
+pytest -v                      # unit + contract tests, plus the live gate (-m e2e subset)
+python -m eval.harness         # the frozen ground-truth gate (slow; real images)
+ruff format && ruff check      # formatting + lint
 ```
 
-### Run All Tests
-
-```bash
-pytest -v
-```
-
-## Project Structure
+## Project structure
 
 ```
 wcmbot/
-├── app.py                         # Gradio interface
-├── export_template_grid.py        # Export templates with grids as PNG
+├── app.py                     # HuggingFace Spaces entry shim
 ├── media/
-│   ├── templates/                 # Template images + registry
-│   │   ├── templates.json
-│   │   ├── sample_puzzle.png
-│   │   └── grass_puzzle.png
-│   └── pieces/                    # Sample piece images
-│       ├── sample_puzzle/
-│       └── grass_puzzle/
+│   ├── templates/             # Template images + registry (templates.json)
+│   └── pieces/                # Sample piece photos
 ├── wcmbot/
-│   ├── matcher.py                 # Matching pipeline
-│   ├── solving.py                 # Reusable solve helpers
-│   ├── multipiece.py              # Multipiece detection
-│   ├── template_settings.py       # Template registry loader
-│   └── viz.py                     # Rendering helpers
-└── tests/                         # Pytest + Playwright tests
+│   ├── config.py              # MatcherConfig + overrides
+│   ├── segmentation.py        # bg-distance foreground masks
+│   ├── normalize.py           # corner/tab/deskew front-end
+│   ├── geometry.py            # grid registration + calibration
+│   ├── matching/              # representation + backends + search
+│   ├── pipeline.py            # prepare_template / find_piece
+│   ├── multipiece.py          # multi-piece detection + iteration
+│   ├── viz.py                 # rendering primitives + view assembly
+│   ├── app/                   # Gradio app (state/views/callbacks/interface)
+│   └── cli/                   # export_grid
+├── eval/                      # ground-truth gate harness + frozen baselines
+└── tests/                     # pytest suites
 ```
 
-## Technology Stack
+## Technology stack
 
-- **Gradio**: Web interface framework
-- **OpenCV**: Computer vision and image matching
-- **Pillow**: Image processing
-- **NumPy**: Numerical operations
-- **Plotly**: Interactive zoomable/pannable visualizations
-- **pytest**: Testing framework
-- **Playwright**: Browser automation for E2E tests
-
-## How the Matching Works
-
-The matcher uses a single committed classical method (an AI feature-matching engine is a reserved future seam, not shipped):
-
-### Template Matching
-
-1. **Background-distance segmentation**: The background colour is modelled from the photo's border band; each pixel's distance to it is thresholded, followed by morphological cleanup and largest-component filtering (no per-template colour ranges)
-2. **Tab-aware scaling**: Estimates the correct template scale from grid cell dimensions and tab counts
-3. **Grayscale correlation**: Multi-scale, multi-rotation masked CCOEFF correlation plus a soft grid-centre prior, with duplicate suppression
-4. **Top-N ranking**: Keeps several high-confidence candidates, attaches contours, and prepares data for plotting
-
-### Configuration
-
-The matcher can be configured via these constants in `matcher.py`:
-- `COLS`, `ROWS`: Grid dimensions (36x28)
-- `EST_SCALE_WINDOW`: Scale factors to test around the tab-aware estimate
-- `ROTATIONS`: Rotation angles to test
-- `TOP_MATCH_COUNT`: How many best matches to keep for review
-- `TAB_WIDTH_FRAC`: Contribution of each tab to the estimated full width/height
-
-### Built-In Visual Debugging
-
-The Gradio app renders the same diagnostic panels that the offline script produced (template, masks, zoom views, etc.) and lets you cycle through the ranked matches. There's no environment toggle needed—just upload a piece and use the on-screen arrows.
-
-## Deployment
-
-### Local Deployment
-
-```bash
-python app.py
-```
-
-### Docker (Optional)
-
-Create a `Dockerfile`:
-```dockerfile
-FROM python:3.12-slim
-
-WORKDIR /app
-COPY requirements.txt .
-RUN pip install -r requirements.txt
-
-COPY . .
-
-CMD ["python", "app.py"]
-```
-
-Build and run:
-```bash
-docker build -t jigsaw-puzzle .
-docker run -p 7860:7860 jigsaw-puzzle
-```
+- **OpenCV** (headless) — segmentation, geometry, correlation
+- **NumPy** — array work
+- **Gradio** — web interface
+- **pytest / Playwright** — testing
+- Legacy code is preserved under `old/` for reference only.
 
 ## Contributing
 
@@ -273,7 +187,7 @@ Contributions are welcome! Please:
 1. Fork the repository
 2. Create a feature branch
 3. Add tests for new functionality
-4. Ensure all tests pass
+4. Ensure all tests pass (including `python -m eval.harness`)
 5. Submit a pull request
 
 ## License

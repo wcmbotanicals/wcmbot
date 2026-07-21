@@ -165,11 +165,3 @@ def find_piece_in_template(
         load_bgr(template_path), cfg, rotation=template_rotation
     )
     return find_piece(load_bgr(piece_path), template, cfg)
-
-
-def render_primary_views(
-    payload: MatchPayload, match_index: int
-) -> dict[str, np.ndarray]:
-    """Assemble the diagnostic view dict for a given match. Public API.
-    TODO(Wave 3 app / Wave 1 C viz): build from payload + viz primitives."""
-    raise NotImplementedError("Wave 3: render_primary_views")

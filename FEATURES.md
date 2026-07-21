@@ -1,226 +1,89 @@
-# Jigsaw Puzzle Solver - Feature Documentation
+# WCMBot — Feature Documentation
 
 ## Overview
-A Gradio web application that uses computer vision to automatically identify where puzzle pieces fit in a template image.
 
-## Core Features
+A Gradio web application + CV pipeline that identifies where a photographed
+jigsaw piece sits in a known puzzle template: grid cell `(row, col)` and
+rotation. One committed classical method per stage — no runtime fallbacks.
+Full architecture and measurement history live in `reimplementation_plan.md`.
 
-### 1. Image Matching Algorithm
-- **Background-Distance Segmentation**: Models the background colour from the photo's border band and thresholds each pixel's distance to it (plus morphological cleanup) — no per-template colour tuning
-- **Knob-Aware Scale Estimation**: Estimates scale using puzzle grid cell sizes and inferred tab/knob counts
-- **Multi-Scale Matching**: Tests multiple scale factors to handle size variations
-- **Multi-Rotation Matching**: Tests 0°, 90°, 180°, and 270° rotations
-- **Binary Template Matching**: Runs multi-scale, multi-rotation correlation on binary patterns with top-N ranking
-- **Confidence Scoring**: Provides match quality metrics (0-1 scale)
+## Core features
 
-### 2. Gradio Web Interface
-- **HuggingFace Ready**: Deployable to HuggingFace Spaces
-- **Side-by-Side View**: Template and upload area in one screen
-- **Drag & Drop Upload**: Modern file upload with preview
-- **Auto tab/knob inference**: No manual tab-count input required
-- **Grid Overlay**: Visual grid showing row and column numbers (enabled by default, toggleable in Settings)
-  - White dotted grid lines with black numbered labels
-  - Configurable margins and visual styling
-  - Works with template rotation
-- **Template Rotation**: Display templates at 0°, 90°, 180°, or 270° angles
-- **Zoomable Visualizations**: Interactive Plotly plots with zoom and pan controls
-- **Visual Highlighting**: Shows matched position with colored circles
-- **Real-time Processing**: Instant results with highlighted template
-- **Multipiece Mode (Batch)**: Detect multiple pieces in a single upload and solve them in sequence
-- **Simple API**: Easy to integrate and customize
+### 1. Matching pipeline
 
-## Technical Specifications
+- **Background-distance segmentation**: the background is modelled from the
+  photo's border band (quadratic Lab trend surface + Mahalanobis distance on
+  the residual) and thresholded — zero per-template colour tuning
+- **Contour normalization front-end**: a turning-angle corner signature on the
+  clean mask boundary yields corners, deskew, core size (→ scale) and per-side
+  flat/tab/hole — tab counts come for free on every solve
+- **Grayscale correlation search**: coarse-pyramid + ROI-refined masked CCOEFF
+  correlation over 4 cardinal rotations × tilt refine × a scale ladder, plus a
+  soft grid-cell-centre prior and per-template die-cut grid calibration
+- **Ranked candidates**: top placements kept (with outlines) for UI review;
+  the top1–top2 margin is the confidence signal
+- **Performance**: ~1 s per piece on CPU; a 25–28-piece grid solves in ~4–5 s
+  (results stream into the UI as pieces finish, with elapsed time shown)
 
-### Image Processing
-- **Input Formats**: PNG, JPEG, JPG, GIF
-- **Template Size**: Flexible (default 800x600px)
-- **Piece Size**: Flexible (typically 100x100 to 500x500px)
-- **Processing Time**: <2 seconds for typical images
-- **Grid Configuration**: 36x28 cells by default
+### 2. Gradio web interface
 
-### Matching Algorithm Details
-1. **Background-Distance Segmentation**: The background colour is modelled from the photo's border band; each pixel's distance to it is thresholded, followed by morphological cleanup (no per-template colour ranges)
-2. **Knob-Aware Scaling**: Estimates correct template scale from grid cell dimensions and inferred tab/knob counts
-3. **Grayscale Correlation**: Multi-scale, multi-rotation masked CCOEFF correlation plus a soft grid-centre prior
-4. **Top-N Ranking**: Keeps several high-confidence candidates for review
-5. **Rotation Testing**: 4 cardinal directions (0°, 90°, 180°, 270°)
-6. **Interactive Visualization**: Zoomable Plotly plots for detailed match inspection
+- **Auto-solve on upload** (drag & drop / clipboard), with a re-run button
+- **Single-piece and multipiece (batch) modes** sharing one rendering path
+- **Numbered multipiece overview** of the detected pieces
+- **Placement confirmation views**: the piece rotated to its matched
+  orientation beside a tight, outline-only zoom of the matched region (no
+  shaded overlays obscuring the template)
+- **Colour-coded results table** (row / col / rotation per piece)
+- **Per-piece candidate cycling** (Prev/Next) built dynamically from typed
+  session state
+- **Grid overlay** with row/column labels; **template rotation** (rotations
+  with a fitted grid calibration are restricted to 0°/180° — the calibrated
+  grid does not transpose)
+- **Diagnostic panels** (single-piece mode): piece crop, mask, and the
+  correlation imagery for both piece and template
+- **Joke ad banners**: Muspan, Schnakenberg kinetics, and Julia-compensation
+  spots served randomly per session (a faithfully ported key feature)
 
-### Matching Accuracy
-- **Perfect Matches**: 90-100% confidence for exact extracts
-- **Close Matches**: 70-90% for similar pieces
-- **No Match**: <70% confidence indicates poor match
+### 3. Template grid export
 
-### Performance
-- **Storage**: Local file system for templates and pieces
-- **Concurrent Users**: Supports multiple simultaneous uploads via Gradio
-- **Memory**: Efficient numpy/OpenCV operations
+`python -m wcmbot.cli.export_grid` renders a template with its grid overlay to
+a print-ready PNG:
 
-## Use Cases
+- DPI-configurable (default 150), embedded in the PNG (`pHYs` chunk) so it
+  prints at true physical size from the registry's `export_width_cm`
+- Rotation support (0/90/180/270) and custom output paths; `--list` shows the
+  registered templates
 
-### Educational
-- Teaching computer vision concepts
-- Demonstrating template matching algorithms
-- Pattern recognition exercises
-- OpenCV tutorial examples
+### 4. Correctness gate
 
-### Entertainment
-- Virtual puzzle solving
-- Puzzle piece organization
-- Online puzzle games
-
-### Practical
-- Quality control in manufacturing
-- Part identification systems
-- Pattern matching applications
-- Image alignment tasks
-
-## Debug Mode
-
-The primary debugging workflow is via the Gradio UI's "Show diagnostic visualizations" toggle.
-
-There are also a few environment variables that affect performance/debugging:
-
-```bash
-# Profile matching (timing logs)
-export WCMBOT_PROFILE=1
-
-# Torch acceleration (also set via `python app.py --gpu`)
-export WCMBOT_USE_TORCH=1
-export WCMBOT_TORCH_DEVICE=mps   # or cuda / cpu
-```
+Ground truth (73 labelled cases: 20 singles + two multipiece grids) is frozen
+under `eval/` and enforced by `python -m eval.harness` + `pytest`. The gate is
+an aggregate ratchet with per-grid floors and a per-piece score anchor — see
+`reimplementation_plan.md` for the exact semantics and history.
 
 ## Configuration
 
-Key parameters in `matcher.py`:
-- `COLS = 36`: Grid columns
-- `ROWS = 28`: Grid rows
-- `EST_SCALE_WINDOW`: Scale factors to test around the knob-aware estimate
-- `ROTATIONS = [0, 90, 180, 270]`: Rotation angles to test
-- `TOP_MATCH_COUNT`: Number of best matches to keep for review
-- `KNOB_WIDTH_FRAC`: Contribution of each knob to the estimated full width/height
-- Knob/tab counts are inferred by default in the app pipeline
+- `media/templates/templates.json` — template registry: grid dims, border
+  crop, default rotation, `export_width_cm`, and per-template
+  `matcher_overrides` (e.g. the `grid_cal_*` die-cut calibration)
+- `wcmbot/config.py::MatcherConfig` — the typed matcher configuration; all
+  overrides go through one flat dict channel (`build_matcher_config`), unknown
+  keys raise. No environment-variable tuning exists.
+- App flags: `--accessible` (LAN), `--gpu` (Torch correlation backend — the
+  parity-checked GPU seam; measured slower than the OpenCV CPU path on
+  current hardware)
 
-## 3. Template Grid Export
+## Deployment
 
-The `export_template_grid.py` script enables high-quality export of puzzle templates with grid overlays to PNG files:
-
-### Export Features
-- **DPI Configuration**: Specify output resolution (default 150 DPI)
-- **Template Rotation**: Export at any orientation (0°, 90°, 180°, 270°)
-- **Dimension Calculation**: Automatically calculates physical dimensions from template configuration
-- **RGBA Handling**: Automatically converts RGBA images to RGB for PNG export
-- **Custom Output Paths**: Specify where to save exported images
-- **Template Listing**: Display all available templates
-
-### Export Usage
-
-```bash
-# Export at default DPI (150) with no rotation
-python export_template_grid.py sample_puzzle
-
-# Export at custom DPI
-python export_template_grid.py sample_puzzle --dpi 100
-
-# Export with rotation
-python export_template_grid.py sample_puzzle --rotation 90
-
-# Export to custom location
-python export_template_grid.py sample_puzzle --output ~/exports/
-
-# List available templates
-python export_template_grid.py --list
-```
-
-### Configuration
-
-Templates support the `export_width_cm` parameter in `templates.json` to specify the physical width of the template **before margins are added**. The grid overlay adds 40-pixel margins on each side for row/column labels. The script calculates dimensions at the specified DPI:
-
-```
-template_pixels = (export_width_cm / 2.54) * dpi
-total_pixels = template_pixels + margin_pixels
-```
-
-The export output shows both the template dimensions and the total dimensions including margins.
-
-## 4. Testing Coverage
-
-
-### E2E Tests (4 tests)
-- App loads successfully
-- Template image displays correctly
-- Upload interface exists
-- Complete upload and match workflow
-
-### Test Metrics
-- **Coverage**: All critical user workflows
-- **Execution Time**: ~20 seconds for full suite
-- **Reliability**: 100% pass rate with Playwright
-
-## Deployment Options
-
-### Local Development
-```bash
-python app.py
-```
-
-### HuggingFace Spaces
-1. Create a new Space on HuggingFace
-2. Push this repository
-3. App automatically detected and launched
-
-### Docker
-```dockerfile
-FROM python:3.12-slim
-
-WORKDIR /app
-COPY requirements.txt .
-RUN pip install -r requirements.txt
-
-COPY . .
-
-CMD ["python", "app.py"]
-```
-
-Build and run:
-```bash
-docker build -t jigsaw-puzzle .
-docker run -p 7860:7860 jigsaw-puzzle
-```
-
-## API Access
-
-Gradio provides automatic API endpoints:
-- `/api/predict` - Main prediction endpoint
-- `/api/docs` - API documentation
-- Enable with `api_name="predict"` in Gradio blocks
-
-## Future Enhancements
-
-### Planned Features
-- [x] Multiple piece upload at once ("Multipiece mode (batch)")
-- [ ] Custom template upload
-- [ ] Progress tracking for full puzzle completion
-- [ ] Piece rotation detection visualization
-- [ ] Configurable matching parameters in UI
-- [ ] Image preprocessing options
-
-### Advanced Matching
-- [ ] SIFT/SURF feature detection
-- [ ] Deep learning-based matching
-- [ ] Improved piece boundary detection
-- [ ] Color histogram matching
-- [ ] Jigsaw tab detection
-
-### UI Improvements
-- [ ] Dark mode
-- [ ] Mobile responsive design
-- [ ] Animation of piece placement
-- [ ] Match confidence visualization
-- [ ] Batch processing mode
+- **Local**: `python -m wcmbot.app.main` (or `python app.py`)
+- **HuggingFace Spaces**: `app.py` + `requirements.txt`, CPU-only reference
+  deployment
+- **Docker**: CPU image (`docker build -t wcmbot . && docker run -p 7860:7860 wcmbot`)
 
 ## License
+
 See LICENSE file for details.
 
 ## Support
+
 For issues or questions, please open a GitHub issue.

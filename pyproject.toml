@@ -4,20 +4,21 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wcmbot"
-description = "Jigsaw puzzle solver with AI-powered piece matching"
+description = "Locate a jigsaw piece's grid cell and rotation in a puzzle template (Gradio app + CV pipeline)"
 readme = "README.md"
-requires-python = ">=3.10"
+# 3.12: weakref_slot dataclasses (3.11+) and the .python-version dev pin
+# (3.14 has no onnxruntime wheel for the optional rembg extra).
+requires-python = ">=3.12"
 license = { file = "LICENSE" }
 dynamic = ["version"]
 
+# The Wave-3 pruning: Pillow/plotly/onnxruntime/vismatch are gone (imaging is
+# cv2-only, the app uses plain Gradio images, the export CLI writes its own
+# PNG pHYs chunk). rembg/torch are optional extras — import-safe on HF CPU.
 dependencies = [
-    "Pillow",
-    "opencv-python-headless",
     "numpy",
+    "opencv-python-headless",
     "gradio",
-    "plotly",
-    "onnxruntime",
-    "rembg[cpu]",
 ]
 
 [project.urls]
@@ -25,9 +26,12 @@ repository = "https://github.com/wcmbotanicals/wcmbot"
 space = "https://huggingface.co/spaces/wcmbotanicals/wcmbot"
 
 [project.optional-dependencies]
+# Optional U^2-Net segmentation (config seg_mode="rembg"; not the committed path).
+rembg = ["rembg[cpu]"]
+# The parity-checked Torch correlation backend (--gpu). Measured NOT a speed
+# path on current hardware (Wave 2.5) — this is the future-GPU seam.
+gpu = ["torch", "rembg[gpu]"]
 dev = ["ruff", "pytest", "playwright", "pytest-playwright", "versioneer[toml]", "torch"]
-gpu = ["rembg[gpu]", "torch", "vismatch"]
-ai = ["vismatch"]
 
 [tool.ruff]
 # old/ is reference-only (not run, not linted); _version.py is generated.
@@ -38,6 +42,11 @@ extend-exclude = ["old", "tmp", "puzzle", "wcmbot/_version.py", "versioneer.py"]
 # modern typing enforced so later waves don't reintroduce legacy `typing` soup),
 # B = bugbear.
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# The ad-banner HTML is ported faithfully from the legacy app (key feature) —
+# its inline styles don't wrap at 88 columns.
+"wcmbot/app/views.py" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -55,8 +64,6 @@ tag_prefix = "v"
 parentdir_prefix = "wcmbot-"
 
 # Discover subpackages (wcmbot.matching / app / cli) — an explicit ["wcmbot"]
-# list silently drops them from installs. The dependency pruning
-# (Pillow/plotly/onnxruntime/vismatch; rembg+torch -> optional extras) is the
-# Wave-3 pyproject rewrite.
+# list silently drops them from installs.
 [tool.setuptools.packages.find]
 include = ["wcmbot*"]

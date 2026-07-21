@@ -131,14 +131,19 @@ def _padded_region_crop(
 def iter_region_crops(
     image_bgr: np.ndarray,
     cfg: MatcherConfig,
+    *,
+    regions: list[MultipieceRegion] | None = None,
 ) -> Iterator[tuple[int, MultipieceRegion, np.ndarray]]:
     """Yield ``(region_index, region, padded_crop_bgr)`` for each detected piece.
 
     The detect+crop half of the multipiece loop, exposed so diagnostics (e.g.
     the harness's tabs-only mode) can reach per-piece crops without re-spelling
-    the region detection or pad math. ``region_index`` is 1-based.
+    the region detection or pad math. ``region_index`` is 1-based. ``regions``
+    reuses an already-run :func:`find_multipiece_regions` result (the app
+    detects once up-front for its overview) instead of re-segmenting.
     """
-    regions, _ = find_multipiece_regions(image_bgr, cfg)
+    if regions is None:
+        regions, _ = find_multipiece_regions(image_bgr, cfg)
     for idx, region in enumerate(regions, start=1):
         yield idx, region, _padded_region_crop(image_bgr, region.bbox)
 
@@ -147,15 +152,18 @@ def iter_multipiece_payloads(
     image_bgr: np.ndarray,
     template: PreparedTemplate,
     cfg: MatcherConfig,
+    *,
+    regions: list[MultipieceRegion] | None = None,
 ) -> Iterator[tuple[int, MultipieceRegion, MatchPayload]]:
     """Yield ``(region_index, region, payload)`` for each detected piece.
 
-    Detects regions (via :func:`iter_region_crops`), then matches each padded
-    crop against the caller's already-prepared ``template`` via ``find_piece``
+    Detects regions (via :func:`iter_region_crops`; ``regions`` short-circuits
+    detection with a caller-precomputed list), then matches each padded crop
+    against the caller's already-prepared ``template`` via ``find_piece``
     (no per-region template reload). This is the single home for multipiece
     crop+solve; ``region_index`` is 1-based and placement order is cosmetic. The
     region is yielded alongside its payload so presentation (the overview
     overlay) never re-runs region detection to recover it.
     """
-    for idx, region, crop_bgr in iter_region_crops(image_bgr, cfg):
+    for idx, region, crop_bgr in iter_region_crops(image_bgr, cfg, regions=regions):
         yield idx, region, find_piece(crop_bgr, template, cfg)

@@ -1,5 +1,7 @@
-"""Gradio app (Wave 3): interface / callbacks / typed state / views.
+"""Gradio app (Wave 3): typed state (``state``), pure view builders
+(``views`` — ad banners included), solve/navigation callbacks (``callbacks``),
+Blocks layout (``interface``), and the ``main`` entry point.
 
-Placeholder — the legacy ``old/app.py`` (1919 lines, 127-tuple callbacks) is
-rebuilt here in Wave 3 with typed state and the ad banners ported into views.
+Import stays light: ``gradio`` is only pulled in by ``interface``/``main``,
+so the matching pipeline never pays for it.
 """
