@@ -85,7 +85,8 @@ def test_core_side_and_corners():
 
 def test_deskew_recovers_tilt_signed():
     # _make_piece applies cv2 rotation +12 (CCW); the convention is deskew ≈ -tilt,
-    # so the piece levels via rotate_expand(piece, -deskew). Pin the SIGN, not just
+    # so the piece levels via warpAffine with rotate_expand_matrix(shape, -deskew).
+    # Pin the SIGN, not just
     # the magnitude, so downstream inherits an unambiguous convention.
     out = normalize_piece(_make_piece({s: "tab" for s in SIDES}, angle=12.0))
     assert out.deskew_deg < 0

@@ -80,14 +80,16 @@ wcmbot/
   matching/          # BinaryRepresentation + CorrelationBackend + MatchEngine; search.py (soft-prior search)
   pipeline.py        # prepare_template() + find_piece() core; find_piece_in_template() path shell
   multipiece.py      # find_multipiece_regions, iter_region_crops, iter_multipiece_payloads
-  viz.py             # grid/piece overlays, multipiece overview (UI-agnostic)
-  app/               # Wave 3: interface/callbacks/state/views (typed state; ad banners in views)
-  cli/               # Wave 3: export_grid.py
+  viz.py             # outline-only placement rendering + view assembly (render_primary_views /
+                     #   render_placement_pair / render_diagnostics); multipiece overview; UI-agnostic
+  app/               # Wave 3 (shipped): state (typed session) / views / callbacks / interface /
+                     #   main + ads.py (the ported banners); root app.py = HF Spaces shim
+  cli/               # Wave 3 (shipped): export_grid.py (stdlib PNG pHYs DPI tagging)
 eval/
   harness.py         # the gate runner — sweepable, JSON-able, --tabs-only diagnostic
   baseline.csv       # frozen adopted-combo scores (--freeze-baseline anchor)
   data/              # frozen ground truth (singles.csv, multipiece_expected.json)
-tests/               # test_contracts.py (live pins), test_functional.py (gate, xfail till Wave 2), per-module units
+tests/               # test_contracts.py (live pins), test_functional.py (the live gate), per-module units
 ```
 
 ### Key contracts (current — signatures still rework freely, no backward compat)
@@ -115,8 +117,9 @@ tests/               # test_contracts.py (live pins), test_functional.py (gate, 
   exist). The per-template `hsv` mode was retired in Wave 2.7: `bg_distance`
   needs zero per-template tuning, so no template ships seg overrides any more.
 - **`PieceNorm`** (from `normalize_piece(mask)` — the mask is the only input the
-  geometry needs): `deskew_deg` (signed; level via `rotate_expand(piece,
-  -deskew)`), `core_side_px` (registration-free; → scale via
+  geometry needs): `deskew_deg` (signed; level by warping with
+  `imaging.rotate_expand_matrix(shape, -deskew)` — `pipeline._level_piece` is
+  the one implementation), `core_side_px` (registration-free; → scale via
   `geometry.core_side_to_scale`), `tabs_x/tabs_y`, `core_corners` (TL,TR,BR,BL),
   `side_profiles` `[top,right,bottom,left]`, `confidence` (diagnostics only,
   **never** a fallback switch). A tab = outward protrusion; holes/flats count 0 —
@@ -131,7 +134,9 @@ tests/               # test_contracts.py (live pins), test_functional.py (gate, 
 - **Entry points**: array core `find_piece(piece_bgr, prepared, cfg) ->
   MatchPayload`; path shell `find_piece_in_template(piece_path, template_path, *,
   template_rotation=0, matcher_config=None)`; `build_matcher_config(overrides)`;
-  `render_primary_views(payload, idx)` (Wave 3).
+  `render_primary_views(payload, idx)` (lives in `viz` with its finer-grained
+  siblings `render_placement_pair` / `render_diagnostics`; index clamping is
+  `MatchPayload.clamp_index` — one spelling).
 - **`MatchEngine`**: constructed with the `PreparedTemplate`; `get_engine(cfg,
   prepared)` memoizes one engine per (template, cfg) in a weak-keyed cache (the
   engine deliberately holds `grid` + `field`, never the template itself, so
@@ -252,9 +257,12 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   per-template seg tuning). Measured cost: one difficult-grid near-tie
   (region 15, margin .0002; tabs 45/45 unchanged) — a deliberate, user-accepted
   −1; gate re-frozen at **71**. See Progress.
-- **3 — App & CLI:** `app/` (typed state kills the 127-tuple; ad banners in
-  `views.py`), `cli/export_grid.py`, rewrite pyproject/docs/Dockerfile
-  (vismatch dropped; rembg/torch optional extras, import-safe on HF CPU).
+- **3 — App & CLI: DONE.** `app/` (typed session state kills the 127-tuple;
+  single-piece = batch-of-one; streamed multipiece; outline-only placement
+  views; `gr.render` candidate controls; ad banners in `ads.py`),
+  `cli/export_grid.py`, pyproject/docs/Dockerfile rewritten (deps pruned to
+  numpy/opencv-headless/gradio; rembg/torch optional extras; CPU Dockerfile).
+  Template rotation is 0/180 only (the grid never transposes). See Progress.
 - **4 — Verify & tune:** full harness + pytest + ruff; Gradio/Playwright smoke.
 - **5 — Grand review:** fresh-eyes multi-model review of the whole codebase.
 - **6 — Post-mortem & polish:** plan-vs-shipped, lessons learned, README/FEATURES.
@@ -271,7 +279,9 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   only; meet-or-beat).
 - `pytest` — contract pins + the live functional gate (`-m e2e` subset).
 - `ruff format && ruff check`.
-- App smoke (Wave 3+): `python -m wcmbot.app.main`, Playwright upload test.
+- App smoke: `python -m wcmbot.app.main` (Wave 3 verified launch + real
+  single/batch solves through the callbacks); the Playwright browser smoke is
+  Wave 4's.
 
 ## Open risks
 
@@ -311,9 +321,12 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   pre-wave); a multipiece grid runs **~4–5 s** (was ~90–110 s). Note the
   pyramid moved piece_2's flip point: it now also misses at 2 px jitter
   (same rot-270 impostor; 4 px correct) — the razor tie wobbles either side
-  of the registration error, root cause unchanged. Report elapsed time in
-  the app UX (Wave 3), don't silently spin.
-- rembg/torch extras must import-degrade gracefully (HF CPU) — Wave 3 packaging.
+  of the registration error, root cause unchanged. The app streams per-piece
+  results and reports elapsed time (Wave 3) — no silent spinning.
+- rembg/torch stayed out of the core deps in the Wave-3 packaging (optional
+  extras; both import lazily at their config-selected call sites), so HF CPU
+  never imports them. Remaining Wave-4 check: a clean core-deps-only install
+  smoke.
 - Multipiece `expected_tabs` are keyed by 1-based region index; the gate and
   `--tabs-only` use the same (cosmetic) ordering — if region ordering ever
   changes, those keys must be re-verified against the frozen crops.
@@ -616,3 +629,66 @@ bit-identical).** A one-pass correctness/duplication/inertia review of
   **bit-identical** singles scores/margins vs pre-fix — the fixes are
   behaviour-neutral on the gate by construction (rotation-0 transforms are
   identity; the grid math refactor is the same float ops).
+
+**Wave 3 — App & CLI (DONE; gate 71 held, matching untouched).** The legacy
+1919-line app + 127-tuple callbacks rebuilt as `wcmbot/app/` on the typed
+contracts, plus the export CLI and the packaging rewrite:
+
+- *Views (outline-only, per the Wave-2.6 user directive):* `viz.py` gained
+  `draw_match_outline` / `match_region_zoom` / `rotate_masked_piece` /
+  `render_placement_pair` (rotated piece beside a tight outline-only region
+  zoom at a common tile height) / `render_diagnostics` / `render_primary_views`
+  (moved here from the pipeline stub) + a single RGB `PIECE_COLORS` palette;
+  the legacy shaded `overlay_piece_on_template` (and with it the last
+  `rotate_expand` consumer — the helper is deleted, `rotate_expand_matrix` is
+  the one leveling spelling) is gone. Grid overlays are drawn *after* match
+  outlines, so the margin translation needs zero coordinate bookkeeping.
+- *App:* `state.py` (`SolveSession`/`PieceSolve`, `eq=False` identity
+  semantics for Gradio change detection; single-piece = batch-of-one — ONE
+  rendering path); `views.py` (pure state→image/markdown builders; colour-coded
+  results table incl. rotation; lazy per-piece pair cache); `ads.py` (the
+  faithfully ported banners, isolated so the E501 exemption covers only ported
+  content); `callbacks.py` (streamed batch solve composing
+  `iter_region_crops` + `find_piece` for a per-piece error boundary — the
+  pipeline stays fail-loud; elapsed time reported per yield; one 10-field
+  output contract); `interface.py` (`gr.render` per-piece candidate controls —
+  no pre-allocated button pools); `main.py` (`--accessible`, `--gpu` with a
+  launch-time fail-fast; no env vars) + root `app.py` HF Spaces shim.
+  Dropped per settled decisions: auto-align toggle, seg-mode dropdown, manual
+  piece rotation, plotly.
+- *Template rotation is 0/180, all templates:* review caught that offering
+  90/270 (uncalibrated case) would desynchronize the matcher's lattice from
+  the numbered overlay — `register_grid` never transposes (and
+  `rotate_calibration` raises at 90/270 for fitted calibrations). The app
+  offers half-turns only; a quarter-turned layout means turning the photo.
+- *CLI:* `cli/export_grid.py` ports the exporter onto the rebuilt primitives;
+  DPI embedded by writing the PNG `pHYs` chunk directly (stdlib struct+zlib),
+  killing the Pillow dependency. `--list`, `--rotation`, sizing math verified
+  against the legacy output.
+- *Packaging/docs:* deps pruned to numpy/opencv-python-headless/gradio
+  (Pillow/plotly/onnxruntime/vismatch gone; `rembg`/`gpu` extras;
+  requires-python 3.12 for `weakref_slot`); `requirements.txt` = the Spaces
+  path; CPU Dockerfile (the CUDA/rembg image served the dropped AI-seg
+  default); README/FEATURES/setup.sh/CLAUDE.md rewritten to shipped reality.
+- *Review (correctness + inertia subagents) → all findings folded:* the
+  confirmed **stale-frame race** (a solve stream outliving a mid-stream
+  template/rotation change repainted old-frame placements over the reset)
+  fixed twice over — `cancels=` on the frame-change events AND
+  `render_outputs` pinning a session's views to its stored solved-in frame
+  (regression-tested); detection moved inside the solve error boundary;
+  match-index clamping single-sourced as `MatchPayload.clamp_index`;
+  `DIAGNOSTIC_KEYS`/`render_diagnostics` de-duplicated (the diagnostics panel
+  no longer renders-and-discards full placement views); the speculative
+  `regions=` seam reverted from `iter_multipiece_payloads` (the app's
+  precomputed-regions path keeps it on `iter_region_crops` only); viz
+  presentation literals named; stale `puzzle` ruff exclude + local debris
+  dropped; Playwright docs softened to the Wave-4 smoke they await.
+- *Verified:* ruff clean; pytest 113 passed (new: app state/views/runtime
+  suite, export pHYs + sizing, stale-frame + rotation-choice regressions);
+  full gate PASS at 71 with the baseline anchor green (app work is
+  matching-neutral); live-server smoke; real solves through the callbacks —
+  single piece hits the gate-known placement, the 25-piece grid streams 26
+  updates in ~6 s. The one bug the smoke caught pre-review (first-yield
+  IndexError in the batch summary) is regression-tested.
+- *Deferred to Wave 4 (per plan):* Playwright browser smoke; a core-deps-only
+  install check for HF CPU.

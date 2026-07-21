@@ -35,7 +35,7 @@ dev = ["ruff", "pytest", "playwright", "pytest-playwright", "versioneer[toml]", 
 
 [tool.ruff]
 # old/ is reference-only (not run, not linted); _version.py is generated.
-extend-exclude = ["old", "tmp", "puzzle", "wcmbot/_version.py", "versioneer.py"]
+extend-exclude = ["old", "tmp", "wcmbot/_version.py", "versioneer.py"]
 
 [tool.ruff.lint]
 # E/F = pyflakes+pycodestyle, I = isort, UP = pyupgrade (keeps PEP 585/604
@@ -45,8 +45,9 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.per-file-ignores]
 # The ad-banner HTML is ported faithfully from the legacy app (key feature) —
-# its inline styles don't wrap at 88 columns.
-"wcmbot/app/views.py" = ["E501"]
+# its inline styles don't wrap at 88 columns; the module holds only that
+# ported content so the exemption covers nothing else.
+"wcmbot/app/ads.py" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

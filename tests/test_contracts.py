@@ -21,7 +21,7 @@ from wcmbot import (
     prepare_template,
 )
 from wcmbot.config import COLS, ROWS
-from wcmbot.imaging import crop_border, rotate_expand, rotate_quadrant, to_bgr
+from wcmbot.imaging import crop_border, rotate_expand_matrix, rotate_quadrant, to_bgr
 from wcmbot.payload import Match, MatchPayload
 
 
@@ -148,7 +148,7 @@ def test_rotate_quadrant_rejects_non_quadrant():
 
 def test_rotate_quadrant_is_clockwise():
     # One sign convention across imaging: positive = clockwise (like
-    # rotate_expand). 90° CW sends (y, x) -> (x, H-1-y): top-left -> top-right.
+    # rotate_expand_matrix). 90° CW sends (y, x) -> (x, H-1-y): top-left -> top-right.
     img = np.zeros((2, 3), np.uint8)
     img[0, 0] = 1
     out = rotate_quadrant(img, 90)
@@ -156,10 +156,9 @@ def test_rotate_quadrant_is_clockwise():
     assert out[0, 1] == 1
 
 
-def test_rotate_expand_grows_canvas():
-    img = np.full((10, 10, 3), 255, dtype=np.uint8)
-    out = rotate_expand(img, 45)
-    assert out.shape[0] >= 10 and out.shape[1] >= 10
+def test_rotate_expand_matrix_grows_canvas():
+    _, (nw, nh) = rotate_expand_matrix((10, 10), 45)
+    assert nw >= 10 and nh >= 10
 
 
 def test_to_bgr_channels():

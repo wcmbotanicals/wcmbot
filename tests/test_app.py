@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from wcmbot.app import callbacks, views
+from wcmbot.app import ads, callbacks, views
 from wcmbot.app.callbacks import AppRuntime
 from wcmbot.app.state import PieceSolve, SolveSession
 from wcmbot.payload import Match, MatchPayload
@@ -78,12 +78,10 @@ def test_failed_piece_has_no_match_and_no_pair():
 
 # ------------------------------------------------------------------ views --- #
 def test_ads_faithfully_ported():
-    ad = views.random_ad()
+    ad = ads.random_ad()
     assert ">Ad</span>" in ad
-    assert views.MUSPAN_LOGO_DATA_URI.startswith("data:image/png;base64,")
-    joined = "".join(
-        views.random_ad() for _ in range(50)
-    )  # all three gags should appear
+    assert ads.MUSPAN_LOGO_DATA_URI.startswith("data:image/png;base64,")
+    joined = "".join(ads.random_ad() for _ in range(50))  # all three gags should appear
     for gag in ("Muspan", "Schnakenberg", "Julia"):
         assert gag in joined
 
@@ -163,10 +161,21 @@ def test_runtime_prepared_is_cached(runtime):
     assert rotated is not template
 
 
-def test_rotation_choices_restricted_for_calibrated_templates(runtime):
-    # both shipped templates carry fitted grid_cal_* overrides
-    assert runtime.rotation_choices("grass_puzzle") == [0, 180]
-    assert runtime.rotation_choices("sample_puzzle") == [0, 180]
+def test_rotation_choices_are_half_turns_only():
+    # register_grid never transposes, so quarter turns would desynchronize the
+    # matcher's lattice from the displayed grid — 0/180 for every template.
+    assert callbacks.ROTATION_CHOICES == (0, 180)
+
+
+def test_render_outputs_pins_session_to_its_solved_frame(runtime):
+    # stale-frame regression: a session solved at rotation 0 must render in the
+    # rotation-0 frame even when the dropdown (caller args) says 180 — a solve
+    # stream outliving a frame change must not paint old placements onto the
+    # new frame's template.
+    session = _session()  # solved at rotation 0
+    stale = callbacks.render_outputs(runtime, session, "grass_puzzle", 180, False)
+    frame0 = callbacks.render_outputs(runtime, session, "grass_puzzle", 0, False)
+    assert np.array_equal(stale[3], frame0[3])
 
 
 def test_render_outputs_blank_shape(runtime):

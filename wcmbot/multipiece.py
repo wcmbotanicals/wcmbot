@@ -152,18 +152,18 @@ def iter_multipiece_payloads(
     image_bgr: np.ndarray,
     template: PreparedTemplate,
     cfg: MatcherConfig,
-    *,
-    regions: list[MultipieceRegion] | None = None,
 ) -> Iterator[tuple[int, MultipieceRegion, MatchPayload]]:
     """Yield ``(region_index, region, payload)`` for each detected piece.
 
-    Detects regions (via :func:`iter_region_crops`; ``regions`` short-circuits
-    detection with a caller-precomputed list), then matches each padded crop
-    against the caller's already-prepared ``template`` via ``find_piece``
-    (no per-region template reload). This is the single home for multipiece
-    crop+solve; ``region_index`` is 1-based and placement order is cosmetic. The
-    region is yielded alongside its payload so presentation (the overview
-    overlay) never re-runs region detection to recover it.
+    Detects regions (via :func:`iter_region_crops`), then matches each padded
+    crop against the caller's already-prepared ``template`` via ``find_piece``
+    (no per-region template reload). This is the fail-loud crop+solve
+    composition (the eval harness's path); ``region_index`` is 1-based and
+    placement order is cosmetic. The region is yielded alongside its payload so
+    presentation (the overview overlay) never re-runs region detection to
+    recover it. The app instead composes :func:`iter_region_crops` +
+    ``find_piece`` itself — same halves, but with a per-piece error boundary
+    (one bad crop must not abort a 28-piece batch).
     """
-    for idx, region, crop_bgr in iter_region_crops(image_bgr, cfg, regions=regions):
+    for idx, region, crop_bgr in iter_region_crops(image_bgr, cfg):
         yield idx, region, find_piece(crop_bgr, template, cfg)

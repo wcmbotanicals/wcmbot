@@ -17,7 +17,7 @@ else
     RUN_PREFIX=""
 fi
 
-# Install Playwright browsers (chromium only for E2E tests)
+# Install Playwright browsers (chromium; used by the Wave-4 browser smoke)
 echo "🎭 Installing Playwright browsers..."
 if [ -n "$RUN_PREFIX" ]; then
     $RUN_PREFIX playwright install chromium

@@ -15,7 +15,7 @@ occupies in a known puzzle **template** image. It is a *match-piece-to-template 
   `media/templates/templates.json`). Pieces live under `media/pieces/<template_id>/`.
 - Deployment targets: **HuggingFace Spaces (CPU)** must work; **local GPU** optional.
 
-## ⚠️ Current status: mid-rebuild (Waves 0–2 + 2.5–2.7 done; Wave 3 app/CLI next)
+## ⚠️ Current status: mid-rebuild (Waves 0–3 done; Wave 4 verify & tune next)
 
 The legacy code decayed (`old/wcmbot/matcher.py` ≈ 5072 lines; `old/app.py` ≈ 1919 lines),
 so we are doing a **ground-up rebuild** on branch `rebuild`. **Before writing rebuild
@@ -26,7 +26,13 @@ representation × soft grid prior × contour separation** (axis B switched from 
 binary in Wave 2.5 when the gate went aggregate-first; losers deleted). The search
 is an unconditional coarse-pyramid + ROI refine (~0.8 s/piece, grids ~4–5 s).
 Torch is the parity-checked GPU seam, measured NOT a speed path (2.5 s/piece on
-MPS vs 0.8 s OpenCV-CPU).
+MPS vs 0.8 s OpenCV-CPU). Wave 3 shipped the typed-state Gradio app
+(`wcmbot/app/` — single-piece = batch-of-one, streamed multipiece, outline-only
+placement views, `gr.render` candidate controls, ad banners in `app/ads.py`),
+the export CLI (`wcmbot/cli/export_grid.py`, stdlib pHYs DPI tagging) and the
+packaging rewrite (deps = numpy/opencv-headless/gradio; rembg/gpu extras; CPU
+Dockerfile; root `app.py` is the HF Spaces shim). Template rotation is 0/180
+only — the registered grid never transposes.
 
 ## The ground-truth gate (never regress this)
 
@@ -122,7 +128,7 @@ Current structures (signatures still rework freely — no backward compat):
 ```bash
 # Setup (prefer uv)
 uv sync --extra dev            # or: pip install -e ".[dev]"
-playwright install            # for E2E
+playwright install             # for the Wave-4 browser smoke (not yet written)
 
 # Tests / lint (run after any change — see AGENTS.md)
 pytest -v
@@ -136,15 +142,12 @@ python -m eval.harness --override grid_weight=0.03 --json   # sweep channel
 python -m eval.harness --jitter 4    # registration-jitter stress (singles only)
 python -m eval.harness --freeze-baseline   # re-anchor after an accepted change
 
-# Run the app
-uv run python app.py                 # add --accessible (LAN) / --gpu (MPS/CUDA)
+# Run the app (root app.py is the HF Spaces shim over the same entry)
+uv run python -m wcmbot.app.main     # add --accessible (LAN) / --gpu (torch seam)
 
-# Export a template grid (standalone CLI utility)
-python export_template_grid.py sample_puzzle --dpi 150
+# Export a template grid
+python -m wcmbot.cli.export_grid sample_puzzle --dpi 150
 ```
-
-After the rebuild the gate runner becomes `python -m eval.harness` and the app entry
-`python -m wcmbot.app.main`.
 
 ## Conventions
 

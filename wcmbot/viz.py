@@ -12,8 +12,10 @@ alpha-compositing the piece as a shaded interior over the template (on
 featureless templates the shading just obscures the texture being matched).
 The legacy ``overlay_piece_on_template`` died with that directive.
 
-:func:`render_primary_views` is the public view assembler (payload -> named
-numpy views); the Gradio app only converts its output to components.
+The payload-level assemblers live here too: :func:`render_primary_views`
+(everything for one match), and the finer-grained
+:func:`render_placement_pair` / :func:`render_diagnostics` the app composes
+its screens from.
 
 Presentation values (colours, line/label styling, dash geometry, tile sizes)
 are module-level constants here — presentation, *not* ``MatcherConfig``. Image
@@ -56,6 +58,9 @@ PIECE_COLORS: tuple[tuple[int, int, int], ...] = (
 )
 MATCH_OUTLINE_COLOR = PIECE_COLORS[0]
 MATCH_OUTLINE_THICKNESS = 3
+# Thinner outline inside the tight region zoom (the crop is small; 3px reads
+# as a blob at that scale).
+ZOOM_OUTLINE_THICKNESS = 2
 # Tight-zoom padding around a match bbox, as a fraction of its larger side
 # (~±1 cell for a typical 1-cell-plus-tabs piece — the user-preferred framing
 # for judging a placement; ±4 cells was measured "too far out to judge fit").
@@ -69,6 +74,8 @@ PAIR_TILE_HEIGHT = 360
 # Label strip above stacked pair rows ("Piece 3" headers).
 LABEL_STRIP_HEIGHT = 28
 LABEL_STRIP_BG = 235
+LABEL_STRIP_FONT_SCALE = 0.6
+LABEL_STRIP_MARGIN = (8, 9)  # (left, baseline-from-bottom) text inset
 
 
 def draw_grid_on_template(
@@ -201,7 +208,7 @@ def draw_match_outline(
         return
     cx = int(match.center[0]) + shift[0]
     cy = int(match.center[1]) + shift[1]
-    font_scale, font_thickness = 0.8, 2
+    font_scale, font_thickness = GRID_FONT_SCALE, GRID_FONT_THICKNESS
     (tw, th), _ = cv2.getTextSize(label, GRID_FONT, font_scale, font_thickness)
     org = (int(cx - tw / 2), int(cy + th / 2))
     cv2.putText(
@@ -232,7 +239,7 @@ def match_region_zoom(
     *,
     pad_frac: float = ZOOM_PAD_FRAC,
     color: tuple[int, int, int] = MATCH_OUTLINE_COLOR,
-    thickness: int = 2,
+    thickness: int = ZOOM_OUTLINE_THICKNESS,
 ) -> np.ndarray:
     """Tight zoom of the matched template region with the piece outline drawn on
     it — the placement-confirmation view (outline only; the template texture
@@ -422,9 +429,9 @@ def label_image(image_rgb: np.ndarray, text: str) -> np.ndarray:
     cv2.putText(
         strip,
         text,
-        (8, LABEL_STRIP_HEIGHT - 9),
+        (LABEL_STRIP_MARGIN[0], LABEL_STRIP_HEIGHT - LABEL_STRIP_MARGIN[1]),
         GRID_FONT,
-        0.6,
+        LABEL_STRIP_FONT_SCALE,
         (0, 0, 0),
         1,
         cv2.LINE_AA,
@@ -444,10 +451,11 @@ def to_display_u8(arr: np.ndarray) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------- #
-# view assembly (public API — the app converts these to UI components)
+# view assembly (public API over MatchPayload)
 # --------------------------------------------------------------------------- #
-def _clamp_match_index(payload: MatchPayload, match_index: int) -> int:
-    return max(0, min(match_index, len(payload.matches) - 1))
+# The mask/field diagnostic panel names, spelled once — render_diagnostics
+# produces exactly these keys and the app's panel wiring consumes them.
+DIAGNOSTIC_KEYS = ("piece", "piece_mask", "piece_field", "template_field")
 
 
 def render_placement_pair(payload: MatchPayload, match_index: int) -> np.ndarray:
@@ -456,7 +464,7 @@ def render_placement_pair(payload: MatchPayload, match_index: int) -> np.ndarray
     :data:`PAIR_TILE_HEIGHT`. Split out of :func:`render_primary_views` so the
     app's streamed multipiece view can (re)build one piece's pair without
     paying for a full-template copy."""
-    match = payload.matches[_clamp_match_index(payload, match_index)]
+    match = payload.matches[payload.clamp_index(match_index)]
     piece_rotated = rotate_masked_piece(
         payload.piece_rgb, payload.piece_mask, match.rot
     )
@@ -466,18 +474,35 @@ def render_placement_pair(payload: MatchPayload, match_index: int) -> np.ndarray
     )
 
 
+def render_diagnostics(payload: MatchPayload) -> dict[str, np.ndarray]:
+    """The :data:`DIAGNOSTIC_KEYS` panels only (piece crop, mask, and the two
+    display-normalized correlation fields) — match-independent, and cheap
+    compared to the placement views, so the app's diagnostics panel can
+    re-render without paying for a full-template copy."""
+    return {
+        "piece": payload.piece_rgb,
+        "piece_mask": (payload.piece_mask > 0).astype(np.uint8) * 255,
+        "piece_field": to_display_u8(payload.piece_field),
+        "template_field": to_display_u8(payload.template_field),
+    }
+
+
 def render_primary_views(
     payload: MatchPayload, match_index: int
 ) -> dict[str, np.ndarray]:
-    """Assemble the named view images for one match of a solved payload.
+    """Assemble every named view image for one match of a solved payload.
 
     Keys: ``template`` (full template + selected-match outline, un-margined so
     a grid overlay can be layered after), ``region_zoom`` + ``piece_rotated``
     (the outline-only placement-confirmation halves), ``pair`` (the two side by
-    side at a common height), and the diagnostics ``piece`` / ``piece_mask`` /
-    ``piece_field`` / ``template_field``. ``match_index`` is clamped like
-    :func:`~wcmbot.payload.format_match_summary`."""
-    idx = _clamp_match_index(payload, match_index)
+    side at a common height), and the :data:`DIAGNOSTIC_KEYS` panels.
+    ``match_index`` is clamped (:meth:`~wcmbot.payload.MatchPayload.clamp_index`).
+
+    The one-payload-everything assembler (public API). The app composes its
+    screens from the finer-grained pieces instead — multi-piece outlines via
+    :func:`draw_match_outline`, pairs via :func:`render_placement_pair`,
+    panels via :func:`render_diagnostics`."""
+    idx = payload.clamp_index(match_index)
     match = payload.matches[idx]
 
     template = payload.template_rgb.copy()
@@ -490,8 +515,5 @@ def render_primary_views(
             payload.piece_rgb, payload.piece_mask, match.rot
         ),
         "pair": render_placement_pair(payload, idx),
-        "piece": payload.piece_rgb,
-        "piece_mask": (payload.piece_mask > 0).astype(np.uint8) * 255,
-        "piece_field": to_display_u8(payload.piece_field),
-        "template_field": to_display_u8(payload.template_field),
+        **render_diagnostics(payload),
     }

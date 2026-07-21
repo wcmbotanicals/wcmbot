@@ -4,7 +4,7 @@ emoji: 🌖
 colorFrom: gray
 colorTo: red
 sdk: gradio
-sdk_version: 6.1.0
+sdk_version: 6.2.0
 python_version: "3.12"
 app_file: app.py
 pinned: false
@@ -73,7 +73,7 @@ uv sync --extra dev
 # Or with pip
 pip install -e ".[dev]"
 
-# For E2E browser tests
+# For the browser-based E2E smoke (planned — reimplementation_plan.md Wave 4)
 playwright install chromium
 ```
 

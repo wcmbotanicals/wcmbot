@@ -14,7 +14,7 @@ from functools import partial
 import gradio as gr
 
 from .. import __version__
-from . import callbacks, views
+from . import ads, callbacks, views
 from .callbacks import AppRuntime
 from .state import SolveSession
 
@@ -39,7 +39,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
 
         # Random advertisement banner per session (key feature).
         ad_banner = gr.HTML()
-        demo.load(fn=views.random_ad, outputs=[ad_banner])
+        demo.load(fn=ads.random_ad, outputs=[ad_banner])
 
         session = gr.State(None)
 
@@ -78,11 +78,12 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                     )
                     rotation_dd = gr.Dropdown(
                         label="Template rotation (degrees)",
-                        choices=runtime.rotation_choices(initial_id),
+                        choices=list(callbacks.ROTATION_CHOICES),
                         value=initial_rotation,
                         info=(
                             "Rotate the template to match how the physical "
-                            "puzzle is laid out. Changing it resets results."
+                            "puzzle is laid out (0/180 — the matching grid "
+                            "does not transpose). Changing it resets results."
                         ),
                     )
                     show_grid_cb = gr.Checkbox(
@@ -105,7 +106,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
             with gr.Column(scale=1):
                 gr.Markdown("### Inferred placement")
                 location_md = gr.Markdown(views.PROMPT_UPLOAD)
-                summary_md = gr.Markdown("Run the matcher to view match details.")
+                summary_md = gr.Markdown(views.PROMPT_DETAILS)
                 gr.Markdown("### Template")
                 template_img = gr.Image(
                     value=initial_view, type="numpy", interactive=False
@@ -188,31 +189,34 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
             show_grid_cb,
         ]
         solve_fn = partial(callbacks.solve, runtime)
-        piece_input.upload(fn=solve_fn, inputs=solve_inputs, outputs=outputs)
-        solve_btn.click(fn=solve_fn, inputs=solve_inputs, outputs=outputs)
+        solve_events = [
+            piece_input.upload(fn=solve_fn, inputs=solve_inputs, outputs=outputs),
+            solve_btn.click(fn=solve_fn, inputs=solve_inputs, outputs=outputs),
+        ]
 
         def _on_template_change(template_id: str, show_grid: bool):
             spec = registry.get(template_id)
-            rotation_update = gr.update(
-                choices=runtime.rotation_choices(template_id),
-                value=spec.default_rotation,
-            )
             return (
-                rotation_update,
+                gr.update(value=spec.default_rotation),
                 *callbacks.reset_session(
                     runtime, template_id, spec.default_rotation, show_grid
                 ),
             )
 
+        # Frame changes cancel any in-flight solve stream: a stream solved in
+        # the old frame must not keep painting over the reset (render_outputs
+        # additionally pins a session's views to its own solved-in frame).
         template_dd.change(
             fn=_on_template_change,
             inputs=[template_dd, show_grid_cb],
             outputs=[rotation_dd, *outputs],
+            cancels=solve_events,
         )
         rotation_dd.change(
             fn=partial(callbacks.reset_session, runtime),
             inputs=[template_dd, rotation_dd, show_grid_cb],
             outputs=outputs,
+            cancels=solve_events,
         )
         show_grid_cb.change(
             fn=partial(callbacks.refresh_views, runtime),

@@ -44,8 +44,8 @@ def rgb_to_bgr(img: np.ndarray) -> np.ndarray:
 def rotate_quadrant(img: np.ndarray, rotation: int) -> np.ndarray:
     """Rotate by a multiple of 90° (0/90/180/270) with no interpolation loss.
 
-    Positive rotation is **clockwise**, matching :func:`rotate_expand` — one sign
-    convention across the imaging helpers."""
+    Positive rotation is **clockwise**, matching :func:`rotate_expand_matrix` —
+    one sign convention across the imaging helpers."""
     rotation = int(rotation) % 360
     if rotation == 0:
         return img
@@ -58,10 +58,13 @@ def rotate_quadrant(img: np.ndarray, rotation: int) -> np.ndarray:
 def rotate_expand_matrix(
     shape_hw: tuple[int, int], angle_deg: float
 ) -> tuple[np.ndarray, tuple[int, int]]:
-    """The affine matrix and output ``(width, height)`` used by
-    :func:`rotate_expand` — exposed so callers can map *points* through the
-    exact same transform (e.g. carrying the normalizer's core corners along
-    with a deskew rotation). Positive ``angle_deg`` is clockwise."""
+    """Affine matrix + output ``(width, height)`` for an arbitrary-angle
+    rotation about the centre with the canvas expanded to avoid clipping.
+    Returned as a matrix (fed to ``cv2.warpAffine``) rather than a warped image
+    so callers can push *images and points* through the exact same transform —
+    the pipeline's deskew leveling warps the piece, its mask, and the
+    normalizer's core corners with one matrix. Positive ``angle_deg`` is
+    clockwise (the one sign convention, with :func:`rotate_quadrant`)."""
     h, w = int(shape_hw[0]), int(shape_hw[1])
     M = cv2.getRotationMatrix2D((w / 2, h / 2), -float(angle_deg), 1.0)
     cos = abs(M[0, 0])
@@ -77,26 +80,6 @@ def transform_points(points: np.ndarray, M: np.ndarray) -> np.ndarray:
     """Apply a 2x3 affine matrix to an (N, 2) array of (x, y) points."""
     pts = np.asarray(points, dtype=np.float64)
     return pts @ M[:, :2].T + M[:, 2]
-
-
-def rotate_expand(
-    img: np.ndarray,
-    angle_deg: float,
-    *,
-    interpolation: int = cv2.INTER_LINEAR,
-    border_value: int | tuple[int, int, int] = 0,
-) -> np.ndarray:
-    """Rotate around the centre by an arbitrary angle, expanding the canvas to
-    avoid clipping. Positive ``angle_deg`` is clockwise."""
-    M, (nw, nh) = rotate_expand_matrix(img.shape[:2], angle_deg)
-    return cv2.warpAffine(
-        img,
-        M,
-        (nw, nh),
-        flags=interpolation,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=border_value,
-    )
 
 
 def pad(

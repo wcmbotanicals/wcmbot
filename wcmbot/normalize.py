@@ -74,7 +74,8 @@ class PieceNorm:
     """
 
     # signed in-plane tilt (deg). Convention: level the piece with
-    # imaging.rotate_expand(piece, -deskew_deg) — verified to bring residual to 0.
+    # warpAffine with imaging.rotate_expand_matrix(shape, -deskew_deg) — verified to
+    # bring residual to 0 (pipeline._level_piece is the one implementation).
     deskew_deg: float
     core_side_px: float  # measured core side length (px); registration-free
     tabs_x: int
@@ -159,7 +160,8 @@ def _deskew_from_quad(quad: np.ndarray) -> float:
     jitter of a few px swings a single side by several degrees, and a 2°
     deskew error measurably costs ~0.05 of correlation (measured on the
     Wave-2 crisp-binary imagery). The
-    piece is leveled by ``imaging.rotate_expand(piece, -deskew)``."""
+    piece is leveled through ``imaging.rotate_expand_matrix`` (see
+    ``pipeline._level_piece``)."""
     vecs = [quad[(i + 1) % 4] - quad[i] for i in range(4)]
     angles4 = [4.0 * np.arctan2(v[1], v[0]) for v in vecs]
     mean4 = np.arctan2(

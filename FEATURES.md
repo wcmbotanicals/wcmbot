@@ -36,9 +36,9 @@ Full architecture and measurement history live in `reimplementation_plan.md`.
 - **Colour-coded results table** (row / col / rotation per piece)
 - **Per-piece candidate cycling** (Prev/Next) built dynamically from typed
   session state
-- **Grid overlay** with row/column labels; **template rotation** (rotations
-  with a fitted grid calibration are restricted to 0°/180° — the calibrated
-  grid does not transpose)
+- **Grid overlay** with row/column labels; **template rotation** (0°/180° —
+  the matching grid does not transpose, so quarter turns would desynchronize
+  the numbered grid from the matcher's cells; turn the photo instead)
 - **Diagnostic panels** (single-piece mode): piece crop, mask, and the
   correlation imagery for both piece and template
 - **Joke ad banners**: Muspan, Schnakenberg kinetics, and Julia-compensation

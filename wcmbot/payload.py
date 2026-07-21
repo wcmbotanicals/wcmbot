@@ -66,6 +66,13 @@ class MatchPayload:
     tabs_y: int
     deskew_deg: float = 0.0
 
+    def clamp_index(self, match_index: int) -> int:
+        """``match_index`` clamped into ``matches``' range — THE index-clamping
+        semantics for every consumer (summary, views, app state), spelled once.
+        ``matches`` is non-empty by construction (the search raises rather than
+        returning nothing)."""
+        return max(0, min(match_index, len(self.matches) - 1))
+
 
 @dataclass(slots=True)
 class MultipieceRegion:
@@ -116,7 +123,7 @@ def format_match_summary(payload: MatchPayload, match_index: int) -> str:
     """Human-readable one-block summary for a given match index."""
     if not payload.matches:
         return "No matches available."
-    idx = max(0, min(match_index, len(payload.matches) - 1))
+    idx = payload.clamp_index(match_index)
     match = payload.matches[idx]
     lines = [
         f"Match #{idx + 1} / {len(payload.matches)}",

@@ -46,8 +46,7 @@ class PieceSolve:
         """The currently selected candidate, or ``None`` for a failed piece."""
         if self.payload is None or not self.payload.matches:
             return None
-        idx = max(0, min(self.match_index, len(self.payload.matches) - 1))
-        return self.payload.matches[idx]
+        return self.payload.matches[self.payload.clamp_index(self.match_index)]
 
     def cycle(self, step: int) -> None:
         """Advance the shown candidate by ``step`` (wraps), dropping the cached

@@ -15,13 +15,13 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field, replace
 
-from ..config import GridCalibration, MatcherConfig
+from ..config import MatcherConfig
 from ..imaging import load_bgr
 from ..multipiece import find_multipiece_regions, iter_region_crops
 from ..payload import PreparedTemplate
 from ..pipeline import find_piece, prepare_template
 from ..templates import TemplateRegistry, TemplateSpec, config_for_spec
-from ..viz import build_multipiece_overview
+from ..viz import DIAGNOSTIC_KEYS, build_multipiece_overview
 from . import views
 from .state import PieceSolve, SolveSession
 
@@ -30,7 +30,13 @@ from .state import PieceSolve, SolveSession
 #  diag_piece, diag_piece_mask, diag_piece_field, diag_template_field).
 OUTPUT_FIELDS = 10
 
-_DIAG_KEYS = ("piece", "piece_mask", "piece_field", "template_field")
+# The template rotations the app offers — 0/180 for EVERY template, not a
+# per-template choice: ``geometry.register_grid`` never transposes the grid
+# (cols stay on the x-axis), so at 90/270 the matcher's cell lattice and the
+# drawn/numbered grid would contradict each other on any non-square grid, and
+# ``rotate_calibration`` raises for fitted calibrations at 90/270 for the same
+# reason. A quarter-turned physical layout is handled by turning the *photo*.
+ROTATION_CHOICES = (0, 180)
 
 
 @dataclass
@@ -68,16 +74,6 @@ class AppRuntime:
             self._prepared[key] = hit
         return (spec, *hit)
 
-    def rotation_choices(self, template_id: str) -> list[int]:
-        """Valid template rotations. A fitted grid calibration only transforms
-        through 0°/180° (``geometry.rotate_calibration`` raises for 90/270 —
-        the registered grid does not transpose), so calibrated templates offer
-        exactly those; uncalibrated ones offer all four cardinals."""
-        cfg = config_for_spec(self.spec(template_id), self.extra_overrides)
-        if cfg.calibration == GridCalibration():
-            return [0, 90, 180, 270]
-        return [0, 180]
-
 
 def render_outputs(
     runtime: AppRuntime,
@@ -86,7 +82,17 @@ def render_outputs(
     rotation: int,
     show_grid: bool,
 ) -> tuple:
-    """Derive the full :data:`OUTPUT_FIELDS` tuple from a session."""
+    """Derive the full :data:`OUTPUT_FIELDS` tuple from a session.
+
+    A session is always rendered in the frame it was **solved** in (its stored
+    ``template_id``/``rotation``), not the current dropdown values: a solve
+    stream that outlives a template/rotation change (the change events also
+    ``cancel`` it, but cancellation is cooperative) must never paint its
+    old-frame placements onto the new frame's template. The passed
+    ``template_id``/``rotation`` drive only the blank (no-session) render.
+    """
+    if session is not None:
+        template_id, rotation = session.template_id, session.rotation
     spec, _, template = runtime.prepared(template_id, rotation)
     diag = views.diagnostics_views(session)
     return (
@@ -96,7 +102,7 @@ def render_outputs(
         views.template_view(template.rgb, spec, int(rotation), show_grid, session),
         session.overview_rgb if session is not None else None,
         views.pairs_view(session),
-        *(diag[key] for key in _DIAG_KEYS),
+        *(diag[key] for key in DIAGNOSTIC_KEYS),
     )
 
 
@@ -153,7 +159,13 @@ def solve(
         yield render_outputs(runtime, session, template_id, rotation, show_grid)
         return
 
-    regions, _ = find_multipiece_regions(image_bgr, cfg)
+    try:
+        regions, _ = find_multipiece_regions(image_bgr, cfg)
+    except Exception as exc:
+        session.error = f"Piece detection failed: {exc}"
+        session.done = True
+        yield render_outputs(runtime, session, template_id, rotation, show_grid)
+        return
     session.total_expected = len(regions)
     if not regions:
         session.error = "No pieces detected in the image."
