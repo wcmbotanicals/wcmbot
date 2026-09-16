@@ -37,6 +37,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 import cv2
 import numpy as np
@@ -344,13 +345,15 @@ class ClassicalEngine:
                     continue
                 view = self.field[y0:y1, x0:x1]
                 fine_tasks.extend(
-                    (
-                        lambda v=view,
-                        ox=x0,
-                        oy=y0,
-                        r=cand.rot,
-                        t=tilt,
-                        s=float(scale): _eval_at(v, grid, (ox, oy), (1.0, 1.0), r, t, s)
+                    partial(
+                        _eval_at,
+                        view,
+                        grid,
+                        (x0, y0),
+                        (1.0, 1.0),
+                        cand.rot,
+                        tilt,
+                        float(scale),
                     )
                     for scale in ladder
                 )

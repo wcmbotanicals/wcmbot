@@ -32,6 +32,7 @@ rotation is reused from ``imaging`` rather than re-spelled. Colours are **RGB**
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 import cv2
 import numpy as np
@@ -41,11 +42,19 @@ from .imaging import bgr_to_rgb, rotate_quadrant
 from .payload import Match, MatchPayload, MultipieceRegion
 
 # --- presentation constants (named, single-sourced; not MatcherConfig) ------ #
-GRID_FONT = cv2.FONT_HERSHEY_SIMPLEX
-# Label text for match outlines (piece indices) — fixed pixel size, drawn at
-# template resolution.
-MATCH_LABEL_FONT_SCALE = 0.8
-MATCH_LABEL_FONT_THICKNESS = 2
+# Every overlay's text goes through :func:`draw_text` on OpenCV 5's TrueType
+# renderer (pixel sizes, real weights, Unicode — the app headers' "—"/"°"). The
+# legacy Hershey ``putText`` overload is deliberately unused: OpenCV 5 ignores
+# its stroke ``thickness``, which silently erased the halo/outline passes the
+# overlays were built on (Wave 4, the latest-stack upgrade).
+TEXT_FONT = cv2.FontFace("sans")
+# Semibold: regular (400) strokes read thin over the busy grass texture at
+# label sizes; bold (800) closes up the digit counters.
+TEXT_WEIGHT = 600
+# Match-outline labels (piece indices) — fixed pixel digit height, drawn at
+# template resolution, outlined in black so any piece colour reads.
+MATCH_LABEL_HEIGHT_PX = 18
+MATCH_LABEL_OUTLINE_PX = 2
 
 # Grid overlay geometry is sized in units of the lattice's on-image cell pitch
 # (the smaller cell side unless noted), so one overlay looks the same at
@@ -60,7 +69,6 @@ GRID_MARGIN_FRAC = 1.0  # label margin around the image
 # 40 x 35 / 45 x 45 px there — sizing by the smaller side shrank grass's to 13).
 GRID_MARGIN_LABEL_FRAC = 0.38
 GRID_LABEL_COLOR = (0, 0, 0)
-GRID_LABEL_STROKE_FRAC = 0.11  # Hershey stroke width / text height
 # Per-cell "R<row>" over "C<col>" labels (print export): sized so a 3-glyph
 # line ("R28") spans ~half a cell, leaving the picture around it visible.
 CELL_LABEL_FRAC = 0.2  # text height per line
@@ -70,8 +78,6 @@ CELL_LABEL_LINE_GAP_FRAC = 0.35  # gap between the two lines / text height
 # the glyph counters and read as blobs.
 CELL_LABEL_HALO_COLOR = (255, 255, 255)
 CELL_LABEL_HALO_FRAC = 0.08  # halo width per side / text height
-# Hershey glyph cap height at font scale 1.0 — the scale -> pixel-height unit.
-_FONT_UNIT_HEIGHT = cv2.getTextSize("0", GRID_FONT, 1.0, 1)[0][1]
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,8 +150,13 @@ PAIR_TILE_HEIGHT = 360
 # Label strip above stacked pair rows ("Piece 3" headers).
 LABEL_STRIP_HEIGHT = 28
 LABEL_STRIP_BG = 235
-LABEL_STRIP_FONT_SCALE = 0.6
-LABEL_STRIP_MARGIN = (8, 9)  # (left, baseline-from-bottom) text inset
+LABEL_STRIP_TEXT_HEIGHT_PX = 13  # digit height of the header text
+LABEL_STRIP_INSET_PX = 8  # left text inset
+# Multipiece overview indices: digit height as a fraction of the piece bbox's
+# smaller side, with a floor so small pieces stay numbered legibly.
+OVERVIEW_LABEL_HEIGHT_FRAC = 0.37
+OVERVIEW_LABEL_MIN_HEIGHT_PX = 31
+OVERVIEW_LABEL_PAD_PX = 6  # black plate padding around the index
 
 
 def _cell_pitch(grid: GridRegistration) -> float:
@@ -167,36 +178,100 @@ def fade_toward_white(image_rgb: np.ndarray, alpha: float) -> np.ndarray:
     return cv2.convertScaleAbs(image_rgb, alpha=alpha, beta=255.0 * (1.0 - alpha))
 
 
-def _put_centered_text(
+def _glyph_mask(text: str, size: int) -> np.ndarray:
+    """``text`` rendered white-on-black at font ``size`` into a mask cropped to
+    its **ink** box (``getTextSize`` reports the em line box, whose empty
+    ascender space would centre digits visibly high). Uncached; see
+    :func:`_text_mask`."""
+    x, y, w, h = cv2.getTextSize((0, 0), text, (0, 0), TEXT_FONT, size, TEXT_WEIGHT)
+    pad = size  # generous: glyph overhang beyond the line box
+    mask = np.zeros((h + 2 * pad, w + 2 * pad), np.uint8)
+    cv2.putText(mask, text, (pad - x, pad - y), 255, TEXT_FONT, size, TEXT_WEIGHT)
+    ys, xs = np.nonzero(mask)
+    if ys.size == 0:  # whitespace-only text
+        return np.zeros((1, 1), np.uint8)
+    return mask[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+
+
+@lru_cache(maxsize=4096)
+def _text_mask(text: str, size: int, halo_px: int) -> np.ndarray:
+    """The (read-only, cached — overlays redraw the same numbers every render)
+    ink mask for ``text``, padded by ``halo_px`` on every side."""
+    mask = _glyph_mask(text, size)
+    if halo_px:
+        mask = cv2.copyMakeBorder(mask, *(halo_px,) * 4, cv2.BORDER_CONSTANT, value=0)
+    mask.flags.writeable = False
+    return mask
+
+
+def _digit_height_per_size() -> float:
+    """Ink height of a digit per unit font size — converts the overlays'
+    digit-height budgets (px) to font sizes."""
+    return _glyph_mask("0", 100).shape[0] / 100
+
+
+_DIGIT_HEIGHT_PER_SIZE = _digit_height_per_size()
+
+
+def _font_size(height_px: float) -> int:
+    return max(1, round(height_px / _DIGIT_HEIGHT_PER_SIZE))
+
+
+def text_extent(text: str, height_px: float, halo_px: int = 0) -> tuple[int, int]:
+    """``(width, height)`` of the box :func:`draw_text` paints for these
+    arguments (ink box plus halo)."""
+    h, w = _text_mask(text, _font_size(height_px), halo_px).shape
+    return w, h
+
+
+def _blend_mask(
+    canvas: np.ndarray,
+    mask: np.ndarray,
+    top_left: tuple[int, int],
+    color: tuple[int, int, int],
+) -> None:
+    """Alpha-composite ``color`` onto ``canvas`` in place through ``mask``
+    (0-255 coverage) placed at ``top_left``, clipped to the canvas."""
+    x0, y0 = top_left
+    mh, mw = mask.shape
+    cx0, cy0 = max(x0, 0), max(y0, 0)
+    cx1, cy1 = min(x0 + mw, canvas.shape[1]), min(y0 + mh, canvas.shape[0])
+    if cx1 <= cx0 or cy1 <= cy0:
+        return
+    alpha = mask[cy0 - y0 : cy1 - y0, cx0 - x0 : cx1 - x0, None] / 255.0
+    roi = canvas[cy0:cy1, cx0:cx1]
+    roi[:] = (roi * (1.0 - alpha) + np.asarray(color) * alpha + 0.5).astype(np.uint8)
+
+
+def draw_text(
     canvas: np.ndarray,
     text: str,
-    center: tuple[float, float],
-    height: float,
+    anchor: tuple[float, float],
+    height_px: float,
+    color: tuple[int, int, int],
     *,
-    halo: bool = False,
+    align: str = "center",
+    halo_px: int = 0,
+    halo_color: tuple[int, int, int] = CELL_LABEL_HALO_COLOR,
 ) -> None:
-    """Draw ``text`` with its glyph box centred on ``center`` at a cap height
-    of ``height`` px (stroke width scales with it); ``halo`` strokes a light
-    outline underneath first."""
-    scale = height / _FONT_UNIT_HEIGHT
-    thickness = max(1, round(GRID_LABEL_STROKE_FRAC * height))
-    (tw, th), _ = cv2.getTextSize(text, GRID_FONT, scale, thickness)
-    org = (round(center[0] - tw / 2), round(center[1] + th / 2))
-    if halo:
-        halo_px = max(1, round(CELL_LABEL_HALO_FRAC * height))
-        cv2.putText(
-            canvas,
-            text,
-            org,
-            GRID_FONT,
-            scale,
-            CELL_LABEL_HALO_COLOR,
-            thickness + 2 * halo_px,
-            cv2.LINE_AA,
+    """Draw ``text`` onto ``canvas`` **in place** — the one text primitive of
+    every overlay.
+
+    ``height_px`` is the digit (cap) height. The ink box is vertically centred
+    on ``anchor``'s y, and horizontally centred on its x (``align="center"``)
+    or starts there (``align="left"``). ``halo_px`` > 0 first paints a
+    ``halo_color`` outline that wide (the text mask dilated), keeping the text
+    legible on any background."""
+    glyphs = _text_mask(text, _font_size(height_px), halo_px)
+    mh, mw = glyphs.shape
+    left = anchor[0] - mw / 2 if align == "center" else anchor[0] - halo_px
+    top_left = (round(left), round(anchor[1] - mh / 2))
+    if halo_px:
+        kernel = cv2.getStructuringElement(
+            cv2.MORPH_ELLIPSE, (2 * halo_px + 1, 2 * halo_px + 1)
         )
-    cv2.putText(
-        canvas, text, org, GRID_FONT, scale, GRID_LABEL_COLOR, thickness, cv2.LINE_AA
-    )
+        _blend_mask(canvas, cv2.dilate(glyphs, kernel), top_left, halo_color)
+    _blend_mask(canvas, glyphs, top_left, color)
 
 
 def _draw_axis_line(
@@ -272,22 +347,26 @@ def draw_grid_on_template(
     number_h = GRID_MARGIN_LABEL_FRAC * grid.cell_w
     for row, cy in enumerate(row_ys, start=1):
         for cx in (margin / 2, margin + w + margin / 2):
-            _put_centered_text(canvas, str(row), (cx, cy), number_h)
+            draw_text(canvas, str(row), (cx, cy), number_h, GRID_LABEL_COLOR)
     for col, cx in enumerate(col_xs, start=1):
         for cy in (margin / 2, margin + h + margin / 2):
-            _put_centered_text(canvas, str(col), (cx, cy), number_h)
+            draw_text(canvas, str(col), (cx, cy), number_h, GRID_LABEL_COLOR)
 
     if style.cell_labels:
         label_h = CELL_LABEL_FRAC * pitch
         offset = 0.5 * label_h * (1.0 + CELL_LABEL_LINE_GAP_FRAC)
+        halo_px = max(1, round(CELL_LABEL_HALO_FRAC * label_h))
         for row, cy in enumerate(row_ys, start=1):
             for col, cx in enumerate(col_xs, start=1):
-                _put_centered_text(
-                    canvas, f"R{row}", (cx, cy - offset), label_h, halo=True
-                )
-                _put_centered_text(
-                    canvas, f"C{col}", (cx, cy + offset), label_h, halo=True
-                )
+                for text, y in ((f"R{row}", cy - offset), (f"C{col}", cy + offset)):
+                    draw_text(
+                        canvas,
+                        text,
+                        (cx, y),
+                        label_h,
+                        GRID_LABEL_COLOR,
+                        halo_px=halo_px,
+                    )
     return canvas
 
 
@@ -329,30 +408,15 @@ def draw_match_outline(
     )
     if label is None:
         return
-    cx = int(match.center[0]) + shift[0]
-    cy = int(match.center[1]) + shift[1]
-    font_scale, font_thickness = MATCH_LABEL_FONT_SCALE, MATCH_LABEL_FONT_THICKNESS
-    (tw, th), _ = cv2.getTextSize(label, GRID_FONT, font_scale, font_thickness)
-    org = (int(cx - tw / 2), int(cy + th / 2))
-    cv2.putText(
+    center = (match.center[0] + shift[0], match.center[1] + shift[1])
+    draw_text(
         canvas_rgb,
         label,
-        org,
-        GRID_FONT,
-        font_scale,
-        (0, 0, 0),
-        font_thickness + 2,
-        cv2.LINE_AA,
-    )
-    cv2.putText(
-        canvas_rgb,
-        label,
-        org,
-        GRID_FONT,
-        font_scale,
+        center,
+        MATCH_LABEL_HEIGHT_PX,
         color,
-        font_thickness,
-        cv2.LINE_AA,
+        halo_px=MATCH_LABEL_OUTLINE_PX,
+        halo_color=(0, 0, 0),
     )
 
 
@@ -429,33 +493,23 @@ def build_multipiece_overview(
         cx, cy = x + bw // 2, y + bh // 2
 
         label = str(idx + 1)
-        font_scale = max(1.4, min(bw, bh) / 60)
-        thickness = max(2, int(font_scale * 1.5))
-        (tw, th), _ = cv2.getTextSize(label, GRID_FONT, font_scale, thickness)
-        label_x = max(x + 4, min(int(cx - tw / 2), x + bw - tw - 4))
-        label_y = max(y + th + 4, min(int(cy + th / 2), y + bh - 4))
-
-        pad = 6
+        label_h = max(
+            OVERVIEW_LABEL_MIN_HEIGHT_PX, OVERVIEW_LABEL_HEIGHT_FRAC * min(bw, bh)
+        )
+        text_w, text_h = text_extent(label, label_h)
+        half_w, half_h = text_w / 2, text_h / 2
+        pad = OVERVIEW_LABEL_PAD_PX
         cv2.rectangle(
             preview,
-            (max(0, label_x - pad), max(0, label_y - th - pad)),
+            (max(0, int(cx - half_w) - pad), max(0, int(cy - half_h) - pad)),
             (
-                min(preview.shape[1] - 1, label_x + tw + pad),
-                min(preview.shape[0] - 1, label_y + pad),
+                min(preview.shape[1] - 1, int(cx + half_w) + pad),
+                min(preview.shape[0] - 1, int(cy + half_h) + pad),
             ),
             (0, 0, 0),
             -1,
         )
-        cv2.putText(
-            preview,
-            label,
-            (label_x, label_y),
-            GRID_FONT,
-            font_scale,
-            color,
-            thickness,
-            cv2.LINE_AA,
-        )
+        draw_text(preview, label, (cx, cy), label_h, color)
 
     return preview
 
@@ -549,15 +603,13 @@ def label_image(image_rgb: np.ndarray, text: str) -> np.ndarray:
     """Prepend a text strip above an image (piece headers in stacked views)."""
     h, w = image_rgb.shape[:2]
     strip = np.full((LABEL_STRIP_HEIGHT, w, 3), LABEL_STRIP_BG, dtype=np.uint8)
-    cv2.putText(
+    draw_text(
         strip,
         text,
-        (LABEL_STRIP_MARGIN[0], LABEL_STRIP_HEIGHT - LABEL_STRIP_MARGIN[1]),
-        GRID_FONT,
-        LABEL_STRIP_FONT_SCALE,
+        (LABEL_STRIP_INSET_PX, LABEL_STRIP_HEIGHT / 2),
+        LABEL_STRIP_TEXT_HEIGHT_PX,
         (0, 0, 0),
-        1,
-        cv2.LINE_AA,
+        align="left",
     )
     return np.vstack([strip, image_rgb])
 

@@ -3,17 +3,15 @@ shapes, shape/effect checks."""
 
 from __future__ import annotations
 
-import cv2
 import numpy as np
 import pytest
 
+from wcmbot import viz
 from wcmbot.geometry import GridRegistration
 from wcmbot.imaging import load_bgr
 from wcmbot.payload import Match, MatchPayload, MultipieceRegion
 from wcmbot.templates import load_template_registry
 from wcmbot.viz import (
-    GRID_FONT,
-    GRID_LABEL_COLOR,
     LABEL_STRIP_HEIGHT,
     PAIR_TILE_HEIGHT,
     PRINT_GRID_STYLE,
@@ -30,6 +28,7 @@ from wcmbot.viz import (
     rotate_masked_piece,
     stack_images_horizontal,
     stack_images_vertical,
+    text_extent,
     to_display_u8,
 )
 
@@ -116,30 +115,30 @@ def test_draw_grid_lines_sit_on_calibrated_lattice_not_uniform_grid(style):
 def test_print_labels_name_the_row_and_col_of_the_cell_they_sit_in(monkeypatch):
     # Record the text calls instead of rasterizing: every cell must carry an
     # "R<row>" over a "C<col>" label, centred on the lattice's cell centre, whose
-    # whole glyph box lies inside the cell the lattice's px_to_cell maps it to —
-    # the (row, col) the matcher reports.
-    calls: list[tuple[str, tuple[int, int], float, int]] = []
+    # whole painted box (halo included) lies inside the cell the lattice's
+    # px_to_cell maps it to — the (row, col) the matcher reports.
+    calls: list[tuple[str, tuple[float, float], float, int]] = []
 
-    def record(img, text, org, font, scale, color, thickness, line_type):
-        if tuple(color) == GRID_LABEL_COLOR:  # skip the halo underlay pass
-            calls.append((text, org, scale, thickness))
+    def record(canvas, text, anchor, height_px, color, *, halo_px=0, **_):
+        calls.append((text, anchor, height_px, halo_px))
 
-    monkeypatch.setattr(cv2, "putText", record)
+    monkeypatch.setattr(viz, "draw_text", record)
     draw_grid_on_template(_gray_image(), _LATTICE, style=PRINT_GRID_STYLE)
     m = grid_margin(_LATTICE)
 
     labelled: dict[str, set[tuple[int, int]]] = {"R": set(), "C": set()}
-    for text, (ox, oy), scale, thickness in calls:
+    for text, (ax, ay), height_px, halo_px in calls:
         if text[0] not in labelled:
             continue  # the margin numbers
-        (tw, th), _ = cv2.getTextSize(text, GRID_FONT, scale, thickness)
-        cell = _LATTICE.px_to_cell(ox - m, oy - m)  # glyph box bottom-left
-        assert _LATTICE.px_to_cell(ox + tw - m, oy - th - m) == cell  # top-right
+        assert halo_px > 0
+        w, h = text_extent(text, height_px, halo_px)
+        cell = _LATTICE.px_to_cell(ax - m, ay - m)
+        for dx, dy in ((-w / 2, -h / 2), (w / 2, h / 2)):  # box corners
+            assert _LATTICE.px_to_cell(ax + dx - m, ay + dy - m) == cell
         assert int(text[1:]) == (cell[0] if text[0] == "R" else cell[1])
         cx, cy = _LATTICE.cell_center(*cell)
-        assert abs(ox + tw / 2 - m - cx) <= 1.0  # horizontally centred
-        above = oy - th / 2 - m < cy
-        assert above == (text[0] == "R")  # row line on top, col line below
+        assert abs(ax - m - cx) <= 1.0  # horizontally centred
+        assert (ay - m < cy) == (text[0] == "R")  # row line on top, col below
         labelled[text[0]].add(cell)
     every_cell = {(r, c) for r in range(1, 4) for c in range(1, 5)}
     assert labelled["R"] == every_cell
