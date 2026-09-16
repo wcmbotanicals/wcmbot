@@ -11,12 +11,26 @@ import os
 
 import cv2
 import numpy as np
+import pillow_heif
+
+
+def is_heif(path: str) -> bool:
+    """Whether ``path`` is a HEIC/HEIF image (iPhone photos), recognised by its
+    container signature rather than its extension."""
+    return pillow_heif.is_supported(path)
 
 
 def load_bgr(path: str) -> np.ndarray:
-    """Load an image as BGR uint8, raising on failure."""
+    """Load an image as BGR uint8, raising on failure.
+
+    HEIC/HEIF (:func:`is_heif`) decodes via pillow-heif — OpenCV has no HEIF
+    codec — with the container's rotate/mirror transforms applied by libheif,
+    as ``cv2.imread`` applies a JPEG's EXIF orientation."""
     if not os.path.exists(path):
         raise RuntimeError(f"Failed to load image: {path}")
+    if is_heif(path):
+        # np.array copies: the decoder's buffer is read-only.
+        return to_bgr(np.array(pillow_heif.open_heif(path, bgr_mode=True)))
     img = cv2.imread(path, cv2.IMREAD_COLOR)
     if img is None:
         raise RuntimeError(f"Failed to load image: {path}")

@@ -7,7 +7,7 @@ the ``gr.render`` candidate controls, the settings events, and the stream
 lock. The lock is the Wave-4 stale-frame fix, which this smoke motivated: the
 Wave-3 ``cancels=`` wiring let a cancelled stream's in-flight yield land ~0.5 s
 after a frame reset (Gradio cancellation is cooperative), which no unit test
-could see. ``render_outputs``' frame pin stays unit-tested in ``test_app.py``.
+could see.
 
 Matching *correctness* belongs to the gate (``test_functional.py``); the one
 placement asserted here is a gate single's frozen ground truth, read from
@@ -20,6 +20,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import cv2
 import pytest
 from playwright.sync_api import Page, expect
 
@@ -106,6 +107,30 @@ def test_single_piece_solve_cycle_and_diagnostics(page: Page, app_url: str):
     expect(page.locator("#diagnostics img")).to_have_count(4)
 
 
+def test_heic_upload_previews_and_solves(
+    page: Page, app_url: str, tmp_path: Path, write_heic
+):
+    # Chrome cannot render HEIC: the upload is swapped for a JPEG copy before
+    # the solve, so the preview shows and the gate truth still comes back.
+    case = next(c for c in load_singles() if c.piece == "grass_piece_5.jpg")
+    photo = cv2.imread(str(PIECES / case.template_id / case.piece))
+    heic = write_heic(tmp_path / "grass_piece_5.heic", photo)
+    _open(page, app_url)
+    _open_settings(page)
+    page.get_by_label("Multipiece mode (batch)").uncheck()
+
+    _upload(page, heic)
+    expect(page.locator("#location")).to_have_text(
+        re.compile(rf"Row:\s*{case.row}\s+Col:\s*{case.col}\s+Rotation:\s*{case.rot}°"),
+        timeout=SOLVE_TIMEOUT_MS,
+    )
+    preview = page.locator("#piece-input img")
+    expect(preview).to_have_attribute("src", re.compile(r"\.jpg$"))
+    page.wait_for_function(
+        "e => e.complete && e.naturalWidth > 0", arg=preview.element_handle()
+    )
+
+
 def test_multipiece_streams_every_piece(page: Page, app_url: str):
     name = "many_pieces.jpg"
     grid = load_multipiece_expected()["grids"][name]
@@ -167,17 +192,20 @@ def test_stream_locks_session_controls_until_done(page: Page, app_url: str):
 def test_undecodable_upload_releases_the_stream_lock(
     page: Page, app_url: str, tmp_path: Path
 ):
-    # Gradio's image preprocessing fails before solve runs; `.then` steps do
+    # Gradio's image preprocessing fails in the first step that takes the
+    # upload as input (the HEIC transcode, before the solve); `.then` steps do
     # not fire after a failed step, so the unlock must also hang off
-    # `.failure` or every control stays disabled until a page reload.
+    # `.failure` or every control stays disabled until a page reload — and
+    # that failure must say so, since the failed step's output (the upload
+    # box) shows nothing.
     bogus = tmp_path / "bogus.jpg"
     bogus.write_text("not an image")
     _open(page, app_url)
     _open_settings(page)
     _upload(page, bogus)
-    # Settle point: the failed event stamps its status tracker onto the outputs
-    # (the lock applies before that, so "enabled" can't be read too early).
-    expect(page.locator("#location")).to_contain_text("Error")
+    # Settle point: the message lands with the unlock (the lock applies
+    # before either, so "enabled" can't be read too early).
+    expect(page.locator("#summary")).to_contain_text("Could not read the upload")
     for control in (
         page.get_by_role("button", name="🔍 Find piece location"),
         page.get_by_label("Template", exact=True),

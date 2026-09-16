@@ -5,3 +5,4 @@
 numpy>=2
 opencv-python-headless>=5
 gradio>=6.27
+pillow-heif

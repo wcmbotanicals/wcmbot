@@ -213,10 +213,14 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
         #   the session is done). It is QUEUED on purpose: a State written by a
         #   queue-free event does not fire gr.render, so the stale buttons
         #   survived until the stream's first yield (browser-test measured);
-        # - the unlock hangs off BOTH `.then` and `.failure` of the solve step —
-        #   Gradio 6 skips `.then` after a failed step (e.g. an upload its image
-        #   preprocessing cannot decode), which otherwise left every control
-        #   disabled until a page reload.
+        # - a HEIC upload is swapped for a JPEG copy before the solve (browsers
+        #   other than Safari cannot preview HEIC); a no-op for anything else;
+        # - the unlock hangs off `.failure` as well as `.then` — Gradio 6 skips
+        #   `.then` after a failed step, which otherwise left every control
+        #   disabled until a page reload. An upload Gradio's image
+        #   preprocessing cannot decode fails the transcode step (the first to
+        #   take it as input), whose only output shows no error, so that
+        #   step's `.failure` also reports it on the session.
         stream_locked = [piece_input, solve_btn, template_dd, rotation_dd, show_grid_cb]
 
         def _begin_stream() -> list:
@@ -225,9 +229,25 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
         def _end_stream() -> list:
             return [gr.update(interactive=True) for _ in stream_locked]
 
+        def _displayable_upload(piece_path: str | None):
+            jpeg = callbacks.browser_displayable_upload(piece_path)
+            return gr.update() if jpeg is None else jpeg
+
+        def _reject_upload(*frame) -> list:
+            return [*_end_stream(), *callbacks.reject_upload(runtime, *frame)]
+
         solve_fn = partial(callbacks.solve, runtime)
         for trigger in (piece_input.upload, solve_btn.click):
-            solving = trigger(fn=_begin_stream, outputs=[*stream_locked, session]).then(
+            transcoding = trigger(
+                fn=_begin_stream, outputs=[*stream_locked, session]
+            ).then(fn=_displayable_upload, inputs=piece_input, outputs=piece_input)
+            transcoding.failure(
+                fn=_reject_upload,
+                inputs=[multipiece_cb, template_dd, rotation_dd, show_grid_cb],
+                outputs=[*stream_locked, *outputs],
+                queue=False,
+            )
+            solving = transcoding.then(
                 fn=solve_fn, inputs=solve_inputs, outputs=outputs
             )
             solving.then(fn=_end_stream, outputs=stream_locked, queue=False)
@@ -243,8 +263,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
             )
 
         # Frame changes reset the session (they cannot fire mid-stream — the
-        # stream lock above; render_outputs also pins a session's views to its
-        # own solved-in frame, so no path draws old placements on a new frame).
+        # stream lock above — so no path draws old placements on a new frame).
         template_dd.change(
             fn=_on_template_change,
             inputs=[template_dd, show_grid_cb],

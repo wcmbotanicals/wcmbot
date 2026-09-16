@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import cv2
 import numpy as np
 import pytest
 
@@ -154,6 +155,23 @@ def test_template_view_draws_outlines_then_grid():
 @pytest.fixture(scope="module")
 def runtime() -> AppRuntime:
     return AppRuntime(registry=load_template_registry())
+
+
+def test_browser_displayable_upload_transcodes_heic_only(tmp_path, write_heic):
+    image = np.full((60, 80, 3), (40, 120, 200), np.uint8)
+    heic = write_heic(tmp_path / "piece.heic", image)
+    jpeg = callbacks.browser_displayable_upload(str(heic))
+    assert jpeg is not None and jpeg.endswith(".jpg")
+    decoded = cv2.imread(jpeg)
+    assert decoded.shape == image.shape
+    assert np.abs(decoded.astype(int) - image).mean() < 3
+
+    assert callbacks.browser_displayable_upload(jpeg) is None  # already displayable
+    assert callbacks.browser_displayable_upload(None) is None
+    # An unreadable HEIC is left for the solve to report on its own boundary.
+    broken = tmp_path / "broken.heic"
+    broken.write_bytes(heic.read_bytes()[:200])
+    assert callbacks.browser_displayable_upload(str(broken)) is None
 
 
 def test_runtime_prepared_is_cached(runtime):

@@ -24,7 +24,9 @@ from wcmbot import (
 from wcmbot.config import COLS, ROWS
 from wcmbot.imaging import (
     crop_border,
+    is_heif,
     limit_pixels,
+    load_bgr,
     rotate_expand_matrix,
     rotate_quadrant,
     to_bgr,
@@ -183,6 +185,26 @@ def test_to_bgr_channels():
     assert to_bgr(np.zeros((4, 4), np.uint8)).shape == (4, 4, 3)
     assert to_bgr(np.zeros((4, 4, 4), np.uint8)).shape == (4, 4, 3)
     assert to_bgr(np.zeros((4, 4, 3), np.uint8)).shape == (4, 4, 3)
+
+
+def _gradient_bgr(h: int = 96, w: int = 128) -> np.ndarray:
+    ys, xs = np.mgrid[0:h, 0:w]
+    return np.dstack([xs * 255 // w, ys * 255 // h, (xs + ys) * 255 // (h + w)]).astype(
+        np.uint8
+    )
+
+
+def test_load_bgr_decodes_heic_by_signature_not_extension(tmp_path, write_heic):
+    image = _gradient_bgr()
+    heic = write_heic(tmp_path / "iphone_photo.jpg", image)  # misleading suffix
+    assert is_heif(str(heic))
+    out = load_bgr(str(heic))
+    assert out.shape == image.shape and out.dtype == np.uint8
+    assert out.flags.writeable
+    assert np.abs(out.astype(int) - image).mean() < 3  # lossy, but the same image
+    jpeg = tmp_path / "plain.jpg"
+    cv2.imwrite(str(jpeg), image)
+    assert not is_heif(str(jpeg))
 
 
 def test_limit_pixels_caps_area_and_keeps_aspect():

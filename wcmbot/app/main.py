@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 
 import gradio as gr
+import pillow_heif
 
 from ..templates import load_template_registry
 from .callbacks import AppRuntime
@@ -54,6 +55,10 @@ def _assert_torch_accel_available() -> None:
 def build_app(args: argparse.Namespace) -> gr.Blocks:
     """The app ``main`` launches, assembled from parsed CLI args (the browser
     smoke boots exactly this, minus the blocking launch)."""
+    # Gradio opens every upload with Pillow before the solve sees its path;
+    # without the HEIF opener an iPhone HEIC photo dies there as a bare
+    # "Error". The solve itself decodes it via ``imaging.load_bgr``.
+    pillow_heif.register_heif_opener()
     extra_overrides: dict[str, object] | None = None
     if args.gpu:
         _assert_torch_accel_available()

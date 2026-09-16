@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+import cv2
 
 from ..config import MatcherConfig
-from ..imaging import load_bgr
+from ..imaging import is_heif, load_bgr
 from ..multipiece import find_multipiece_regions, iter_region_crops
 from ..payload import PreparedTemplate
 from ..pipeline import find_piece, prepare_registered_template
@@ -24,6 +27,10 @@ from ..templates import TemplateRegistry
 from ..viz import DIAGNOSTIC_KEYS, build_multipiece_overview
 from . import views
 from .state import PieceSolve, SolveSession
+
+# Quality of the JPEG an undisplayable upload is transcoded to (visually
+# lossless; the solve downsamples to its working resolution regardless).
+TRANSCODE_JPEG_QUALITY = 95
 
 # The one output contract shared by every callback and the interface wiring:
 # (session, location_md, summary_md, template_img, overview_img, pair_img,
@@ -62,6 +69,29 @@ class AppRuntime:
             )
             self._prepared[key] = hit
         return hit
+
+
+def browser_displayable_upload(piece_path: str | None) -> str | None:
+    """A JPEG copy of an upload browsers cannot preview, else None.
+
+    HEIC/HEIF is the one such format the upload accepts: Gradio (with the HEIF
+    Pillow opener) passes it through, the solve decodes it, but Chrome and
+    Firefox render a broken image in the upload box. The interface swaps the
+    upload for this copy before solving, so preview and solve see the same
+    pixels. Returns None for displayable uploads and for unreadable ones —
+    the solve then reports the read error on its own boundary."""
+    if not piece_path or not is_heif(piece_path):
+        return None
+    try:
+        image_bgr = load_bgr(piece_path)
+    except Exception:
+        return None
+    out = Path(piece_path).with_suffix(".jpg")
+    if not cv2.imwrite(
+        str(out), image_bgr, [cv2.IMWRITE_JPEG_QUALITY, TRANSCODE_JPEG_QUALITY]
+    ):
+        return None
+    return str(out)
 
 
 def render_outputs(
@@ -169,6 +199,22 @@ def solve(
         if len(session.pieces) == session.total_expected:
             session.done = True
         yield render_outputs(runtime, session, template_id, rotation, show_grid)
+
+
+def reject_upload(
+    runtime: AppRuntime,
+    multipiece: bool,
+    template_id: str,
+    rotation: int,
+    show_grid: bool,
+) -> tuple:
+    """Views for an upload Gradio's own image preprocessing rejected: that
+    happens in the first event step taking the upload as input, before any
+    callback runs, so no callback can catch it and report it on the session
+    boundary — the interface calls this from that step's ``.failure``."""
+    session = SolveSession(multipiece=bool(multipiece), done=True)
+    session.error = "Could not read the upload: not a supported image file."
+    return render_outputs(runtime, session, template_id, int(rotation), show_grid)
 
 
 def cycle_candidate(
