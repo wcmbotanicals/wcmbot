@@ -69,9 +69,11 @@ GRID_MARGIN_FRAC = 1.0  # label margin around the image
 # 40 x 35 / 45 x 45 px there — sizing by the smaller side shrank grass's to 13).
 GRID_MARGIN_LABEL_FRAC = 0.38
 GRID_LABEL_COLOR = (0, 0, 0)
-# Per-cell "R<row>" over "C<col>" labels (print export): sized so a 3-glyph
-# line ("R28") spans ~half a cell, leaving the picture around it visible.
-CELL_LABEL_FRAC = 0.2  # text height per line
+# Per-cell "R<row>" over "C<col>" labels (print export): as large as the cell
+# allows — the two-line block (halo included) fills CELL_LABEL_FILL of the
+# cell along whichever side binds first (usually the widest label, e.g. "C36",
+# across the cell width), so the label reads at arm's length above a piece.
+CELL_LABEL_FILL = 0.8
 CELL_LABEL_LINE_GAP_FRAC = 0.35  # gap between the two lines / text height
 # A thin light halo keeps dark text legible on any texture (busy grass, the
 # maze print) without a backing plate hiding the picture; thicker halos fill
@@ -325,6 +327,23 @@ def _draw_axis_line(
         )
 
 
+def _cell_label_height(grid: GridRegistration) -> float:
+    """Text height (px) of the per-cell labels: the largest at which the
+    two-line ``R<row>``/``C<col>`` block, halo included, fits
+    :data:`CELL_LABEL_FILL` of the cell in both directions (glyph widths
+    measured on the actual labels — text width is linear in height)."""
+    ref_h = 100.0
+    widest = max(
+        text_extent(text, ref_h)[0]
+        for text in [f"R{r}" for r in range(1, grid.rows + 1)]
+        + [f"C{c}" for c in range(1, grid.cols + 1)]
+    )
+    halo = 2.0 * CELL_LABEL_HALO_FRAC
+    per_w = grid.cell_w / (widest / ref_h + halo)
+    per_h = grid.cell_h / (2.0 + CELL_LABEL_LINE_GAP_FRAC + halo)
+    return CELL_LABEL_FILL * min(per_w, per_h)
+
+
 def draw_grid_on_template(
     image_rgb: np.ndarray,
     grid: GridRegistration,
@@ -376,7 +395,7 @@ def draw_grid_on_template(
             draw_text(canvas, str(col), (cx, cy), number_h, GRID_LABEL_COLOR)
 
     if style.cell_labels:
-        label_h = CELL_LABEL_FRAC * pitch
+        label_h = _cell_label_height(grid)
         offset = 0.5 * label_h * (1.0 + CELL_LABEL_LINE_GAP_FRAC)
         halo = TextHalo(
             max(1, round(CELL_LABEL_HALO_FRAC * label_h)), CELL_LABEL_HALO_COLOR

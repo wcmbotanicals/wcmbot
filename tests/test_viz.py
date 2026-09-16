@@ -128,11 +128,16 @@ def test_print_labels_name_the_row_and_col_of_the_cell_they_sit_in(monkeypatch):
     m = grid_margin(_LATTICE)
 
     labelled: dict[str, set[tuple[int, int]]] = {"R": set(), "C": set()}
+    widest, block_top, block_bottom = 0, {}, {}
     for text, (ax, ay), height_px, halo in calls:
         if text[0] not in labelled:
             continue  # the margin numbers
         assert halo is not None and halo.width_px > 0
         w, h = text_extent(text, height_px, halo)
+        widest = max(widest, w)
+        cell_key = _LATTICE.px_to_cell(ax - m, ay - m)
+        block_top[cell_key] = min(block_top.get(cell_key, ay), ay - h / 2)
+        block_bottom[cell_key] = max(block_bottom.get(cell_key, ay), ay + h / 2)
         cell = _LATTICE.px_to_cell(ax - m, ay - m)
         for dx, dy in ((-w / 2, -h / 2), (w / 2, h / 2)):  # box corners
             assert _LATTICE.px_to_cell(ax + dx - m, ay + dy - m) == cell
@@ -144,6 +149,10 @@ def test_print_labels_name_the_row_and_col_of_the_cell_they_sit_in(monkeypatch):
     every_cell = {(r, c) for r in range(1, 4) for c in range(1, 5)}
     assert labelled["R"] == every_cell
     assert labelled["C"] == every_cell
+    # ...and as large as the cell allows: along the binding side (the widest
+    # label across, or the two-line block down) the labels fill most of it.
+    tallest = max(block_bottom[c] - block_top[c] for c in every_cell)
+    assert max(widest / _LATTICE.cell_w, tallest / _LATTICE.cell_h) >= 0.7
 
 
 def test_cell_labels_are_print_only_and_legible():
