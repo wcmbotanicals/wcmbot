@@ -63,4 +63,6 @@ def test_hf_sync_version_step_needs_no_runtime_deps():
     # A None entry in sys.modules makes that import raise ImportError.
     result = _run(f"import sys; sys.modules.update({{{blocked}}}); {match.group(1)}")
     assert result.returncode == 0, result.stderr
-    assert re.match(r"\d+\.\d+", result.stdout.strip())
+    # Any PEP 440 version: a shallow tagless checkout (CI) yields "0+unknown";
+    # the sync job fetches full history, so it resolves the pushed tag.
+    assert re.fullmatch(r"\d+(\.\d+)*(\+[\w.]+)?", result.stdout.strip())
