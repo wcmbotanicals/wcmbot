@@ -21,7 +21,13 @@ from wcmbot import (
     prepare_template,
 )
 from wcmbot.config import COLS, ROWS
-from wcmbot.imaging import crop_border, rotate_expand_matrix, rotate_quadrant, to_bgr
+from wcmbot.imaging import (
+    crop_border,
+    limit_pixels,
+    rotate_expand_matrix,
+    rotate_quadrant,
+    to_bgr,
+)
 from wcmbot.payload import Match, MatchPayload
 
 
@@ -165,6 +171,16 @@ def test_to_bgr_channels():
     assert to_bgr(np.zeros((4, 4), np.uint8)).shape == (4, 4, 3)
     assert to_bgr(np.zeros((4, 4, 4), np.uint8)).shape == (4, 4, 3)
     assert to_bgr(np.zeros((4, 4, 3), np.uint8)).shape == (4, 4, 3)
+
+
+def test_limit_pixels_caps_area_and_keeps_aspect():
+    img = np.zeros((3000, 4000, 3), np.uint8)
+    out = limit_pixels(img, 1_200_000)
+    h, w = out.shape[:2]
+    assert h * w <= 1_200_000
+    assert abs(w / h - 4 / 3) < 0.01
+    assert limit_pixels(img, None) is img  # no cap
+    assert limit_pixels(img, 12_000_000) is img  # already within the cap
 
 
 def test_crop_border_symmetric():

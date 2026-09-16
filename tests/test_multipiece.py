@@ -28,14 +28,13 @@ def _three_blobs(size: int = 400):
 
 def test_find_regions_three_separated_blobs():
     img, _ = _three_blobs()
-    regions, mask = find_multipiece_regions(img, CFG)
+    regions = find_multipiece_regions(img, CFG)
     assert len(regions) == 3
-    assert set(np.unique(mask)) <= {0, 1}
 
 
 def test_ordering_top_to_bottom_then_left_to_right():
     img, _ = _three_blobs()
-    regions, _ = find_multipiece_regions(img, CFG)
+    regions = find_multipiece_regions(img, CFG)
     centers = [
         (r.bbox[0] + r.bbox[2] // 2, r.bbox[1] + r.bbox[3] // 2) for r in regions
     ]
@@ -47,8 +46,20 @@ def test_min_area_filters_speck():
     img = np.full((400, 400, 3), 255, np.uint8)
     cv2.rectangle(img, (100, 100), (180, 180), (20, 20, 20), -1)  # a real piece
     cv2.rectangle(img, (300, 300), (305, 305), (20, 20, 20), -1)  # a speck
-    regions, _ = find_multipiece_regions(img, CFG)
+    regions = find_multipiece_regions(img, CFG)
     assert len(regions) == 1
+
+
+def test_capped_detection_reports_regions_in_full_res_frame():
+    img, _ = _three_blobs()
+    full = find_multipiece_regions(img, build_matcher_config({"max_input_px": None}))
+    capped = find_multipiece_regions(
+        img, build_matcher_config({"max_input_px": 40_000})
+    )
+    assert len(capped) == len(full) == 3
+    for a, b in zip(full, capped, strict=True):
+        # detected at 0.5x, mapped back: within a working-res pixel or two
+        assert all(abs(p - q) <= 3 for p, q in zip(a.bbox, b.bbox, strict=True))
 
 
 def test_padded_region_crop_clips_at_border():

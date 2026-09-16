@@ -27,6 +27,7 @@ import cv2
 import numpy as np
 
 from .config import MatcherConfig
+from .imaging import limit_pixels
 from .payload import MatchPayload, MultipieceRegion, PreparedTemplate
 from .pipeline import find_piece
 from .segmentation import foreground_mask
@@ -97,23 +98,35 @@ def _order_regions(regions: list[MultipieceRegion]) -> list[MultipieceRegion]:
     return ordered
 
 
-def find_multipiece_regions(
-    image_bgr: np.ndarray,
-    cfg: MatcherConfig,
-) -> tuple[list[MultipieceRegion], np.ndarray]:
-    """Detect per-piece regions. Returns ``(regions, mask01)``.
+def _scale_region(region: MultipieceRegion, sx: float, sy: float) -> MultipieceRegion:
+    """A region detected on a downscaled copy, mapped to the full-res frame."""
+    cnt = np.rint(region.contour * np.array([sx, sy])).astype(np.int32)
+    return _region_from_contour(cnt)
 
-    Segments via the shared foreground detector, separates pieces by external
-    contours (the committed method — see module docstring for the watershed
-    verdict), filters specks by :func:`_min_area`, then applies cosmetic
-    ordering. No polarity guard is needed: the committed ``bg_distance`` mode
-    defines foreground as far-from-border-background by construction, so the
-    table border is always background (the retired ``hsv`` mode was the only one
+
+def find_multipiece_regions(
+    image_bgr: np.ndarray, cfg: MatcherConfig
+) -> list[MultipieceRegion]:
+    """Detect per-piece regions, in ``image_bgr``'s own (full-res) frame.
+
+    Segments via the shared foreground detector at the working resolution
+    (``cfg.max_input_px`` — detection only needs piece-scale blobs), separates
+    pieces by external contours (the committed method — see module docstring
+    for the watershed verdict), filters specks by :func:`_min_area`, maps the
+    regions back to the full-res frame, then applies cosmetic ordering. Crops
+    are cut from the full-res photo; each is capped again by ``find_piece``.
+    No polarity guard is needed: the committed ``bg_distance`` mode defines
+    foreground as far-from-border-background by construction, so the table
+    border is always background (the retired ``hsv`` mode was the only one
     that could invert the selection).
     """
-    mask01 = foreground_mask(image_bgr, cfg)
-    regions = _separate_contours(mask01, _min_area(image_bgr))
-    return _order_regions(regions), mask01
+    work = limit_pixels(image_bgr, cfg.max_input_px)
+    regions = _separate_contours(foreground_mask(work, cfg), _min_area(work))
+    if work is not image_bgr:
+        sx = image_bgr.shape[1] / work.shape[1]
+        sy = image_bgr.shape[0] / work.shape[0]
+        regions = [_scale_region(r, sx, sy) for r in regions]
+    return _order_regions(regions)
 
 
 def _padded_region_crop(
@@ -143,7 +156,7 @@ def iter_region_crops(
     detects once up-front for its overview) instead of re-segmenting.
     """
     if regions is None:
-        regions, _ = find_multipiece_regions(image_bgr, cfg)
+        regions = find_multipiece_regions(image_bgr, cfg)
     for idx, region in enumerate(regions, start=1):
         yield idx, region, _padded_region_crop(image_bgr, region.bbox)
 

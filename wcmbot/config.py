@@ -132,6 +132,18 @@ class MatcherConfig:
     # jitter-shifted cell centres, fails grass_piece_3 at 4px jitter); 0.06
     # alone passes clean + 2px + 4px jitter with the widest worst-case margin.
     grid_weight: float = 0.06
+    # Working-resolution cap on input photos, in pixels (None = full
+    # resolution): a larger photo is INTER_AREA-downscaled before segmentation
+    # (pipeline.piece_front_end; multipiece detection maps its regions back to
+    # the full-res frame). Harness-derived (Wave 4, latest stack) for the HF
+    # CPU target — full-res bg_distance on a 37.5 MP phone photo cost 2.3 s +
+    # 3.0 GiB peak per solve. Swept {none, 24, 12, 8, 6, 4, 3, 2, 1} MP: <=2 MP
+    # breaks detection on the crowded grid (total 70, then 45); 3-12 MP hold 71
+    # with tabs 45/45, no flips and the thinnest margin (.0073) untouched, but
+    # 3/4 MP nudge piece_5 below .02 (pre-set confidence rule); of the passing
+    # caps 6 MP is fastest (0.48 s, +0.40 GiB on the 37.5 MP photo) and passes
+    # 2/4 px jitter. Cost: grass_piece_6 (19 MP) margin .152 -> .120.
+    max_input_px: int | None = 6_000_000
     engine: EngineName = "classical"  # MatchEngine registry key ("ai" = future seam)
     backend: BackendName = "opencv"  # CPU reference; "torch" = optional GPU speed
     torch_device: str | None = None

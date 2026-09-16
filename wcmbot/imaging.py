@@ -6,6 +6,7 @@ lives here.
 
 from __future__ import annotations
 
+import math
 import os
 
 import cv2
@@ -106,6 +107,18 @@ def resize(
         cur_h, cur_w = img.shape[:2]
         interpolation = cv2.INTER_AREA if (w < cur_w or h < cur_h) else cv2.INTER_LINEAR
     return cv2.resize(img, (w, h), interpolation=interpolation)
+
+
+def limit_pixels(img: np.ndarray, max_px: int | None) -> np.ndarray:
+    """Downscale (aspect kept, INTER_AREA) so ``h * w <= max_px``; returned
+    unchanged when already within the cap or when ``max_px`` is None."""
+    if max_px is None:
+        return img
+    h, w = img.shape[:2]
+    if h * w <= max_px:
+        return img
+    s = math.sqrt(max_px / (h * w))
+    return resize(img, (max(1, int(w * s)), max(1, int(h * s))))
 
 
 def crop_border(img: np.ndarray, crop_x: int, crop_y: int) -> np.ndarray:

@@ -151,7 +151,7 @@ def solve(
         return
 
     try:
-        regions, _ = find_multipiece_regions(image_bgr, cfg)
+        regions = find_multipiece_regions(image_bgr, cfg)
     except Exception as exc:
         session.error = f"Piece detection failed: {exc}"
         session.done = True

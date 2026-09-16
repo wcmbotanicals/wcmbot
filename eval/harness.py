@@ -57,8 +57,7 @@ from pathlib import Path
 from wcmbot import MatcherConfig, PreparedTemplate, find_piece, prepare_template
 from wcmbot.imaging import load_bgr
 from wcmbot.multipiece import iter_multipiece_payloads, iter_region_crops
-from wcmbot.normalize import normalize_piece
-from wcmbot.segmentation import get_segmenter
+from wcmbot.pipeline import piece_front_end
 from wcmbot.templates import config_for_spec, load_template_registry
 
 HERE = Path(__file__).resolve().parent
@@ -363,7 +362,7 @@ def run_tabs_only(overrides: dict[str, object] | None = None) -> list[TabResult]
         cfg = config_for(template_id, overrides)
         res = TabResult(source, template_id, piece_label, expected)
         try:
-            norm = normalize_piece(get_segmenter(cfg).mask(piece_bgr, cfg))
+            _, _, norm = piece_front_end(piece_bgr, cfg)
             res.got = (norm.tabs_x, norm.tabs_y)
             res.ok = res.got == expected
             res.deskew_deg = norm.deskew_deg

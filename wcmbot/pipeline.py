@@ -29,6 +29,7 @@ from .geometry import register_grid, rotate_calibration
 from .imaging import (
     bgr_to_rgb,
     crop_border,
+    limit_pixels,
     load_bgr,
     rotate_expand_matrix,
     rotate_quadrant,
@@ -95,6 +96,18 @@ def _level_piece(
     return piece, mask, transform_points(norm.core_corners, matrix)
 
 
+def piece_front_end(
+    piece_bgr: np.ndarray, cfg: MatcherConfig
+) -> tuple[np.ndarray, np.ndarray, PieceNorm]:
+    """The piece front-end, shared by :func:`find_piece` and the harness's
+    ``--tabs-only`` diagnostic so both measure one path: cap the photo to the
+    working resolution (``cfg.max_input_px``) -> segment -> normalize. Returns
+    ``(working_bgr, mask, norm)``, all in the working-resolution frame."""
+    piece_bgr = limit_pixels(to_bgr(piece_bgr), cfg.max_input_px)
+    mask = get_segmenter(cfg).mask(piece_bgr, cfg)
+    return piece_bgr, mask, normalize_piece(mask)
+
+
 def find_piece(
     piece_bgr: np.ndarray,
     template: PreparedTemplate,
@@ -114,9 +127,7 @@ def find_piece(
             "these are baked in at prepare_template time, so overriding them "
             "per-search silently does nothing; re-prepare with this cfg"
         )
-    piece_bgr = to_bgr(piece_bgr)
-    mask = get_segmenter(cfg).mask(piece_bgr, cfg)
-    norm = normalize_piece(mask)
+    piece_bgr, mask, norm = piece_front_end(piece_bgr, cfg)
 
     piece_level, mask_level, corners = _level_piece(piece_bgr, mask, norm)
     ys, xs = np.nonzero(mask_level)
