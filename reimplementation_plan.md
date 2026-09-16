@@ -295,7 +295,10 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   `--alpha` fade and the calibrated lattice (app overlay too); latest-stack
   upgrade (OpenCV 5 / numpy 2.5 / gradio 6.27, user policy) with a TrueType
   text primitive; harness-derived 6 MP working-resolution cap (37.5 MP photo
-  2.3 s/3.0 GiB → 0.48 s/0.40 GiB). Gate held at 71 throughout. See Progress.
+  2.3 s/3.0 GiB → 0.48 s/0.40 GiB). Gate held at 71 throughout. User-review
+  follow-ups: cell-filling export labels, HEIC uploads, a piece-relative
+  multipiece speck floor (the frame-fraction floor capped pieces per photo).
+  See Progress.
 - **5 — Grand review:** fresh-eyes multi-model review of the whole codebase.
 - **6 — Post-mortem & polish:** plan-vs-shipped, lessons learned, README/FEATURES.
 - **Merge (after 6) — keep a `legacy` branch (user note):** before merging
@@ -371,7 +374,20 @@ refine × coarse-to-fine scale refine around the front-end estimate.
 - The 6 MP cap has a measured floor: at ≤ 2 MP crowded-grid *detection*
   degrades (difficult grid 26 → 25 at 2 MP, → 0 at 1 MP). Very large
   multipiece spreads are capped for detection only; crops are cut from the
-  full-res photo and capped per piece.
+  full-res photo and capped per piece (never binding for a crop in practice).
+  **Pieces per photo** (Wave-4 follow-up, mirror-tiled mosaics of the crowded
+  grid — the gate has no photo with > 28 pieces): 6 MP detection finds all 112
+  of a 26 MP 2×2 mosaic (12/24 MP identical, +0.3/+0.8 s, +0.7/+1.8 GiB); it
+  starts dropping pieces only around 250 per photo (3×3, 59 MP: 106 recovered
+  at 6 MP vs 171/189 at 12/24 MP — an upper bound muddied by the tiling, see
+  below). If such photos become a use case, the fix is a detection working
+  resolution chosen from the measured typical piece size (a second, finer
+  pass only when pieces are small at 6 MP), not a higher global cap. The
+  tiled crowded grid also matched only 41/112 end-to-end *uncapped*: tiling
+  repeats its lighting gradient, which the border-band quadratic background
+  model cannot fit (tile masks IoU 0.70 vs the original; the evenly lit
+  many_pieces mosaic: 0.96 and 99/100) — a stress-test artefact, but a real
+  ≥ 100-piece photo would be the first gate case worth adding.
 - rembg/torch stayed out of the core deps in the Wave-3 packaging (optional
   extras; both import lazily at their config-selected call sites), so HF CPU
   never imports them — verified in Wave 4 (fresh-interpreter guard + a clean
@@ -856,3 +872,25 @@ policy) and one harness-derived tune:
   `DEFAULT_DPI`, resize-policy via `imaging.resize`, unused viz parameters
   dropped; `prepare_registered_template` replaces four spellings; stale docs
   (lazy-import claim, speed figures, stage lists, CI step numbers) fixed.
+- *User-review follow-ups (gate 71, anchor green):* (1) **export labels**
+  size to fit the cell (`viz._cell_label_height`: the two-line block, halo
+  included, fills 80% of the binding cell side, from glyph widths measured on
+  the actual labels) — 3.2 → 5.1 mm on grass, 3.7 → 5.3 mm on sample; a test
+  pins "fills ≥ 70%" (fails at the old size). (2) **HEIC uploads**
+  (`pillow-heif`, core dep): `imaging.load_bgr` decodes HEIF by container
+  signature; the app registers the Pillow opener (Gradio preprocesses every
+  upload with Pillow) and swaps a HEIC upload for a q95 JPEG copy before the
+  solve, since Chrome/Firefox cannot preview HEIC. The swap step is the first
+  to take the upload as input, so Gradio's preprocessing failure now lands
+  there — whose only output shows no error — so its `.failure` reports "Could
+  not read the upload" on the session (closing Wave 4's bare-"Error" gap);
+  browser tests pin both (negative control: dropping that handler fails).
+  (3) **Downscaling vs massive multipiece** (user question): matching already
+  never sees a downscaled piece — only detection runs at the cap. Measuring
+  the cap on tiled mosaics exposed the real cliff instead: the speck floor was
+  0.2% *of the frame*, so a 112-piece photo (each piece ~0.1%) detected
+  **zero** pieces at every resolution, uncapped included. Now
+  `multipiece._drop_specks` keeps regions ≥ 0.25 × the area-weighted median
+  region area (every repo photo: pieces 0.83–1.19×, the one speck 0.002× —
+  any floor in [0.01, 0.8] is identical). Mosaic 2×2: 0 → 112/112 detected;
+  the cap itself stays (see Open risks for the measured capacity).

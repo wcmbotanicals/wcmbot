@@ -38,7 +38,11 @@ stream now locks the session controls), HF deployment guards + a CI `core-deps`
 job, the print export (R/C label per cell, `--alpha` fade, calibrated lattice —
 the app overlay too), the latest-stack upgrade (OpenCV 5 / numpy 2.5 / gradio
 6.27; all overlay text via `viz.draw_text` on OpenCV 5's TrueType API) and a
-harness-derived 6 MP working-resolution cap on input photos.
+harness-derived 6 MP working-resolution cap on input photos. User-review
+follow-ups: cell-filling export labels, HEIC uploads (`pillow-heif`; the app
+transcodes them to JPEG for the browser preview) and a multipiece speck floor
+relative to the typical piece (the old frame-fraction floor detected zero
+pieces on a 112-piece photo).
 
 ## The ground-truth gate (never regress this)
 

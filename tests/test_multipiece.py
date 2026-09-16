@@ -50,6 +50,22 @@ def test_min_area_filters_speck():
     assert len(regions) == 1
 
 
+def test_speck_floor_is_relative_to_the_pieces_not_the_frame():
+    # 100 pieces of 60x60 px, each 0.09% of a 4 MP frame (the old frame-fraction
+    # floor, 0.2%, dropped every one), plus a 25x25 crumb — above the absolute
+    # noise floor but a sixth of a piece's area.
+    img = np.full((2000, 2000, 3), 255, np.uint8)
+    for i in range(10):
+        for j in range(10):
+            x, y = 150 + 170 * j, 150 + 170 * i
+            cv2.rectangle(img, (x, y), (x + 59, y + 59), (20, 20, 20), -1)
+    cv2.rectangle(img, (1950, 60), (1974, 84), (20, 20, 20), -1)
+    cfg = build_matcher_config({"max_input_px": None})
+    regions = find_multipiece_regions(img, cfg)
+    assert len(regions) == 100
+    assert all(r.bbox[2] >= 55 for r in regions)  # the crumb is gone
+
+
 def test_capped_detection_reports_regions_in_full_res_frame():
     img, _ = _three_blobs()
     full = find_multipiece_regions(img, build_matcher_config({"max_input_px": None}))

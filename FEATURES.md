@@ -31,12 +31,17 @@ Full architecture and measurement history live in `reimplementation_plan.md`.
 
 ### 2. Gradio web interface
 
-- **Auto-solve on upload** (drag & drop / clipboard), with a re-run button
+- **Auto-solve on upload** (drag & drop / clipboard), with a re-run button;
+  JPEG/PNG/WebP and iPhone **HEIC** photos (HEIC is converted to JPEG so every
+  browser can preview it); an unreadable file says so instead of failing
+  silently
 - **A running solve owns its results**: the upload, template/rotation and
   grid controls (and candidate buttons) are locked until a stream finishes,
   so no stale yield can ever land over a newer view
 - **Single-piece and multipiece (batch) modes** sharing one rendering path
-- **Numbered multipiece overview** of the detected pieces
+- **Numbered multipiece overview** of the detected pieces; specks are judged
+  against the photo's own pieces (not the frame size), so a photo can hold
+  100+ pieces
 - **Placement confirmation views**: the piece rotated to its matched
   orientation beside a tight, outline-only zoom of the matched region (no
   shaded overlays obscuring the template)
@@ -56,8 +61,9 @@ Full architecture and measurement history live in `reimplementation_plan.md`.
 `python -m wcmbot.cli.export_grid` renders a template with its grid overlay to
 a print-ready PNG to lay pieces on:
 
-- An `R<row>`/`C<col>` label in every cell (dark text with a light halo,
-  legible on any template) plus row/column numbers in the margin
+- A large `R<row>`/`C<col>` label in every cell, sized to fill most of the
+  cell (dark text with a light halo, legible on any template), plus
+  row/column numbers in the margin
 - Lines and labels follow the matcher's calibrated grid (the same lattice the
   app's overlay and reported row/column use), not a uniform split of the image
 - Template fade toward white: `--alpha` = template opacity in (0, 1],

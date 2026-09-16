@@ -37,10 +37,21 @@ from .segmentation import foreground_mask
 PAD_FRACTION = 0.06
 PAD_MIN_PX = 4
 
-# Minimum region area to count as a piece (not a speck): a fraction of the image
-# area with an absolute floor. Single-sourced here (not a constant smuggled into
-# a signature).
-MIN_AREA_FRACTION = 0.002
+# Speck floor, relative to the photo's own pieces rather than its frame: a
+# region counts as a piece if its area is at least SPECK_AREA_FRAC of the
+# typical piece area (the area-weighted median over candidate regions — specks
+# carry almost no area, so they cannot drag it down). The Wave-1 floor was a
+# frame fraction (0.2%), which capped the pieces per photo: a 112-piece mosaic
+# of the crowded gate grid (each piece ~0.1% of the frame) detected ZERO at
+# every working resolution (Wave-4 follow-up). Measured on every repo photo
+# (the 3 gate/ungated grids + 3 ungated multi-photos + all singles): whole
+# pieces sit at 0.83-1.19x the typical area, the one real speck at 0.002x, so
+# any floor in [0.01, 0.8] separates them identically; 0.25 leaves room for
+# tab/hole-heavy pieces while still dropping frame-cut slivers too partial to
+# place.
+SPECK_AREA_FRAC = 0.25
+# Absolute noise floor (working-resolution px), applied before the typical
+# area is estimated.
 MIN_AREA_PX = 400
 # Row-clustering tolerance for cosmetic top-to-bottom / left-to-right ordering
 # (fraction of median region height). This is the legacy median(h)*0.6 kept
@@ -48,12 +59,6 @@ MIN_AREA_PX = 400
 # it is correctness-irrelevant and a low-priority re-derive candidate, not a
 # grandfathered heuristic that affects placement.
 ROW_CLUSTER_FRAC = 0.6
-
-
-def _min_area(image_bgr: np.ndarray) -> int:
-    """Speck floor: a fraction of the frame, but never below an absolute px floor."""
-    image_area = int(image_bgr.shape[0] * image_bgr.shape[1])
-    return max(MIN_AREA_PX, int(image_area * MIN_AREA_FRACTION))
 
 
 def _region_from_contour(cnt: np.ndarray) -> MultipieceRegion:
@@ -65,11 +70,24 @@ def _region_from_contour(cnt: np.ndarray) -> MultipieceRegion:
     )
 
 
-def _separate_contours(mask01: np.ndarray, min_area: int) -> list[MultipieceRegion]:
+def _separate_contours(mask01: np.ndarray) -> list[MultipieceRegion]:
     """External-contour separation — fast and robust when pieces don't touch."""
     mask255 = (mask01 > 0).astype(np.uint8) * 255
     contours, _ = cv2.findContours(mask255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    return [_region_from_contour(c) for c in contours if cv2.contourArea(c) >= min_area]
+    return [
+        _region_from_contour(c) for c in contours if cv2.contourArea(c) >= MIN_AREA_PX
+    ]
+
+
+def _drop_specks(regions: list[MultipieceRegion]) -> list[MultipieceRegion]:
+    """Keep regions of at least :data:`SPECK_AREA_FRAC` of the typical piece
+    area (area-weighted median), however many pieces share the frame."""
+    if not regions:
+        return regions
+    areas = np.sort([r.area for r in regions])
+    cumulative = np.cumsum(areas)
+    typical = areas[np.searchsorted(cumulative, cumulative[-1] / 2)]
+    return [r for r in regions if r.area >= SPECK_AREA_FRAC * typical]
 
 
 def _order_regions(regions: list[MultipieceRegion]) -> list[MultipieceRegion]:
@@ -106,8 +124,9 @@ def find_multipiece_regions(
     Segments via the shared foreground detector at the working resolution
     (``cfg.max_input_px`` — detection only needs piece-scale blobs), separates
     pieces by external contours (the committed method — see module docstring
-    for the watershed verdict), filters specks by :func:`_min_area`, maps the
-    regions back to the full-res frame, then applies cosmetic ordering. Crops
+    for the watershed verdict), drops specks relative to the typical piece
+    (:func:`_drop_specks`), maps the regions back to the full-res frame, then
+    applies cosmetic ordering. Crops
     are cut from the full-res photo; each is capped again by ``find_piece``.
     No polarity guard is needed: the committed ``bg_distance`` mode defines
     foreground as far-from-border-background by construction, so the table
@@ -115,7 +134,7 @@ def find_multipiece_regions(
     that could invert the selection).
     """
     work = limit_pixels(image_bgr, cfg.max_input_px)
-    regions = _separate_contours(foreground_mask(work, cfg), _min_area(work))
+    regions = _drop_specks(_separate_contours(foreground_mask(work, cfg)))
     if work is not image_bgr:
         sx = image_bgr.shape[1] / work.shape[1]
         sy = image_bgr.shape[0] / work.shape[0]

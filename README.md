@@ -101,7 +101,8 @@ uv run python -m wcmbot.app.main --gpu
 
 1. **View the template** — displayed with a numbered grid overlay (toggle in
    Settings, along with template choice and rotation)
-2. **Upload a photo** — matching runs automatically on upload (the button
+2. **Upload a photo** (JPEG/PNG/WebP, or HEIC straight from an iPhone) —
+   matching runs automatically on upload (the button
    re-runs it); multipiece mode streams results piece by piece, and the
    upload, template/rotation and grid controls stay locked until the stream
    finishes (a running solve owns its results)
@@ -137,7 +138,8 @@ python -m wcmbot.cli.export_grid --list
 ```
 
 The sheet is a placement reference: every cell carries an `R<row>`/`C<col>`
-label (plus row/column numbers in the margin), drawn on the matcher's own
+label sized to fill most of the cell (plus row/column numbers in the margin),
+drawn on the matcher's own
 calibrated grid, so a label names exactly the row/column the app reports for a
 piece in that cell. `--alpha` is the template opacity in (0, 1]: lower values
 fade the picture toward white so the lines and labels stand out (1 = unfaded).
