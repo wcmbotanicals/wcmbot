@@ -58,7 +58,12 @@ def _open(page: Page, url: str) -> None:
 
 
 def _open_settings(page: Page) -> None:
-    page.get_by_role("button", name=re.compile(r"^Settings")).first.click()
+    # Scoped to the app's accordion: Gradio's footer has its own "Settings"
+    # button (a theme/language dialog), which an unscoped match hit on CI.
+    page.locator("#settings").get_by_role(
+        "button", name=re.compile("^Settings")
+    ).click()
+    expect(page.get_by_label("Template", exact=True)).to_be_visible()
 
 
 def _choose(page: Page, label: str, option: str) -> None:

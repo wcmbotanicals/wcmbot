@@ -62,7 +62,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                     visible=MULTIPIECE_DEFAULT,
                     elem_id="overview",
                 )
-                with gr.Accordion("Settings", open=False):
+                with gr.Accordion("Settings", open=False, elem_id="settings"):
                     template_dd = gr.Dropdown(
                         label="Template",
                         choices=registry.choices(),
