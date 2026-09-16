@@ -210,7 +210,9 @@ def test_undecodable_upload_releases_the_stream_lock(
     _upload(page, bogus)
     # Settle point: the message lands with the unlock (the lock applies
     # before either, so "enabled" can't be read too early).
-    expect(page.locator("#summary")).to_contain_text("Could not read the upload")
+    expect(page.locator("#summary")).to_contain_text(
+        "Could not read the upload", timeout=UNLOCK_TIMEOUT_MS
+    )
     for control in (
         page.get_by_role("button", name="🔍 Find piece location"),
         page.get_by_label("Template", exact=True),
@@ -232,7 +234,9 @@ def test_new_solve_clears_the_previous_sessions_candidate_buttons(
     _open_settings(page)
     page.get_by_label("Multipiece mode (batch)").uncheck()
     _upload(page, PIECES / case.template_id / case.piece)
-    expect(page.locator("#candidates button:enabled")).not_to_have_count(0)
+    expect(page.locator("#candidates button:enabled")).not_to_have_count(
+        0, timeout=SOLVE_TIMEOUT_MS
+    )
 
     page.get_by_label("Multipiece mode (batch)").check()
     page.evaluate(
