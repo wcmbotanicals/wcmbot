@@ -217,3 +217,5 @@ media/pieces/piece_*_*.png
 
 #  OS generated files
 .DS_Store
+# Claude Code agent worktrees (transient, never committed)
+.claude/worktrees/

@@ -85,11 +85,12 @@ def render_outputs(
     """Derive the full :data:`OUTPUT_FIELDS` tuple from a session.
 
     A session is always rendered in the frame it was **solved** in (its stored
-    ``template_id``/``rotation``), not the current dropdown values: a solve
-    stream that outlives a template/rotation change (the change events also
-    ``cancel`` it, but cancellation is cooperative) must never paint its
-    old-frame placements onto the new frame's template. The passed
-    ``template_id``/``rotation`` drive only the blank (no-session) render.
+    ``template_id``/``rotation``), not the current dropdown values — a
+    session's placements are only meaningful in its own frame. (The interface
+    also locks the frame controls while a stream runs, so a frame change
+    cannot interleave with one; this pin is the render-side invariant, not a
+    recovery path.) The passed ``template_id``/``rotation`` drive only the
+    blank (no-session) render.
     """
     if session is not None:
         template_id, rotation = session.template_id, session.rotation

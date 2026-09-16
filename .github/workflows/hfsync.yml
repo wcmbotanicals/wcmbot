@@ -26,8 +26,10 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Resolve version directly from package (versioneer-backed)
-          VERSION=$(python -c "import wcmbot; print(wcmbot.__version__)")
+          # Resolve the version via versioneer itself (stdlib + git only): this
+          # runner installs no project deps, and importing the wcmbot package
+          # pulls numpy/cv2 (tests/test_deployment.py pins this step).
+          VERSION=$(python -c "import versioneer; print(versioneer.get_version())")
           echo "Resolved version: $VERSION"
 
           # Prepare clean working copy

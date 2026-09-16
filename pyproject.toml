@@ -54,6 +54,7 @@ testpaths = ["tests"]
 addopts = "--tb=short"
 markers = [
     "e2e: end-to-end ground-truth gate cases (slow; exercise the full pipeline)",
+    "browser: Playwright smoke of the served app (needs `playwright install chromium`)",
 ]
 
 [tool.versioneer]

@@ -17,7 +17,7 @@ else
     RUN_PREFIX=""
 fi
 
-# Install Playwright browsers (chromium; used by the Wave-4 browser smoke)
+# Install Playwright browsers (chromium; used by tests/test_browser.py)
 echo "🎭 Installing Playwright browsers..."
 if [ -n "$RUN_PREFIX" ]; then
     $RUN_PREFIX playwright install chromium

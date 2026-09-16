@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import argparse
 
+import gradio as gr
+
 from ..templates import load_template_registry
 from .callbacks import AppRuntime
 from .interface import build_interface
@@ -49,25 +51,31 @@ def _assert_torch_accel_available() -> None:
         raise SystemExit("--gpu requested but no CUDA/MPS device is available.")
 
 
-def main(argv: list[str] | None = None) -> None:
-    args = build_arg_parser().parse_args(argv)
-
+def build_app(args: argparse.Namespace) -> gr.Blocks:
+    """The app ``main`` launches, assembled from parsed CLI args (the browser
+    smoke boots exactly this, minus the blocking launch)."""
     extra_overrides: dict[str, object] | None = None
     if args.gpu:
         _assert_torch_accel_available()
         extra_overrides = {"backend": "torch"}
-
     runtime = AppRuntime(
         registry=load_template_registry(), extra_overrides=extra_overrides
     )
-    demo = build_interface(runtime)
+    return build_interface(runtime)
 
-    import gradio as gr  # noqa: PLC0415 - keep module import light for tests
 
-    launch_kwargs: dict[str, object] = {"theme": gr.themes.Soft()}
+def launch_kwargs(args: argparse.Namespace) -> dict[str, object]:
+    """``Blocks.launch`` keyword arguments for parsed CLI args (Gradio 6: the
+    theme is a launch parameter)."""
+    kwargs: dict[str, object] = {"theme": gr.themes.Soft()}
     if args.accessible:
-        launch_kwargs["server_name"] = "0.0.0.0"
-    demo.launch(**launch_kwargs)
+        kwargs["server_name"] = "0.0.0.0"
+    return kwargs
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_arg_parser().parse_args(argv)
+    build_app(args).launch(**launch_kwargs(args))
 
 
 if __name__ == "__main__":

@@ -73,7 +73,7 @@ uv sync --extra dev
 # Or with pip
 pip install -e ".[dev]"
 
-# For the browser-based E2E smoke (planned — reimplementation_plan.md Wave 4)
+# For the browser smoke (tests/test_browser.py)
 playwright install chromium
 ```
 
@@ -100,7 +100,9 @@ uv run python -m wcmbot.app.main --gpu
 1. **View the template** — displayed with a numbered grid overlay (toggle in
    Settings, along with template choice and rotation)
 2. **Upload a photo** — matching runs automatically on upload (the button
-   re-runs it); multipiece mode streams results piece by piece
+   re-runs it); multipiece mode streams results piece by piece, and the
+   upload, template/rotation and grid controls stay locked until the stream
+   finishes (a running solve owns its results)
 3. **Read the placement** — row/column/rotation per piece, with a colour-coded
    table and numbered outlines on the template in batch mode
 4. **Confirm visually** — each piece is shown rotated next to a tight,
@@ -138,13 +140,17 @@ embeds the DPI in the PNG so it prints at true physical size.
 ### HuggingFace Spaces
 
 Push the repository to a Space; `app.py` is the Spaces entry point and
-`requirements.txt` the dependency list. The CPU pipeline is the reference
-deployment.
+`requirements.txt` the dependency list (core deps only — no extras). The CPU
+pipeline is the reference deployment. Releases sync automatically: pushing a
+`v*` tag runs `.github/workflows/hfsync.yml`. CI's `core-deps` job reproduces
+the Space install (Python 3.12, `requirements.txt`, gradio pinned to the
+README's `sdk_version`) and runs the non-browser suite on it.
 
 ## Testing
 
 ```bash
-pytest -v                      # unit + contract tests, plus the live gate (-m e2e subset)
+pytest -v                      # everything: units, the live gate, the browser smoke
+pytest -m "not browser"        # skip the Playwright smoke (needs `playwright install chromium`)
 python -m eval.harness         # the frozen ground-truth gate (slow; real images)
 ruff format && ruff check      # formatting + lint
 ```

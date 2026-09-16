@@ -28,6 +28,9 @@ Full architecture and measurement history live in `reimplementation_plan.md`.
 ### 2. Gradio web interface
 
 - **Auto-solve on upload** (drag & drop / clipboard), with a re-run button
+- **A running solve owns its results**: the upload, template/rotation and
+  grid controls (and candidate buttons) are locked until a stream finishes,
+  so no stale yield can ever land over a newer view
 - **Single-piece and multipiece (batch) modes** sharing one rendering path
 - **Numbered multipiece overview** of the detected pieces
 - **Placement confirmation views**: the piece rotated to its matched

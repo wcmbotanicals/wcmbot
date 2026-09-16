@@ -266,6 +266,11 @@ refine × coarse-to-fine scale refine around the front-end estimate.
 - **4 — Verify & tune:** full harness + pytest + ruff; Gradio/Playwright smoke.
 - **5 — Grand review:** fresh-eyes multi-model review of the whole codebase.
 - **6 — Post-mortem & polish:** plan-vs-shipped, lessons learned, README/FEATURES.
+- **Merge (after 6) — keep a `legacy` branch (user note):** before merging
+  `rebuild` into `main`, branch the pre-merge `main` as `legacy` and push it,
+  so the legacy app/matcher stays one checkout away if anything is needed
+  later (which also makes the in-tree `old/` reference copy deletable at
+  merge time).
 
 ## Verification
 

@@ -51,6 +51,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                     type="filepath",
                     sources=["upload", "clipboard"],
                     height=300,
+                    elem_id="piece-input",
                 )
                 overview_header = gr.Markdown(
                     "### Multipiece overview (numbered)", visible=MULTIPIECE_DEFAULT
@@ -61,6 +62,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                     interactive=False,
                     height=300,
                     visible=MULTIPIECE_DEFAULT,
+                    elem_id="overview",
                 )
                 with gr.Accordion("Settings", open=False):
                     template_dd = gr.Dropdown(
@@ -105,18 +107,27 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
 
             with gr.Column(scale=1):
                 gr.Markdown("### Inferred placement")
-                location_md = gr.Markdown(views.PROMPT_UPLOAD)
-                summary_md = gr.Markdown(views.PROMPT_DETAILS)
+                location_md = gr.Markdown(views.PROMPT_UPLOAD, elem_id="location")
+                summary_md = gr.Markdown(views.PROMPT_DETAILS, elem_id="summary")
                 gr.Markdown("### Template")
                 template_img = gr.Image(
-                    value=initial_view, type="numpy", interactive=False
+                    value=initial_view,
+                    type="numpy",
+                    interactive=False,
+                    show_label=False,  # the default "Image" chip covers labels
+                    elem_id="template-view",
                 )
 
         with gr.Row():
             with gr.Column(scale=3):
                 gr.Markdown("### Placement confirmation (piece vs matched region)")
-                pair_img = gr.Image(type="numpy", interactive=False)
-            with gr.Column(scale=1):
+                pair_img = gr.Image(
+                    type="numpy",
+                    interactive=False,
+                    show_label=False,
+                    elem_id="pair-view",
+                )
+            with gr.Column(scale=1, elem_id="candidates"):
                 gr.Markdown("### Per-piece candidates")
 
                 @gr.render(inputs=[session])
@@ -135,7 +146,11 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                                 continue
                             with gr.Row():
                                 for label, step in (("◀ Prev", -1), ("Next ▶", 1)):
-                                    gr.Button(label, size="sm").click(
+                                    # Inert until the stream ends (see the
+                                    # stream-lock note below).
+                                    gr.Button(
+                                        label, size="sm", interactive=sess.done
+                                    ).click(
                                         fn=partial(
                                             callbacks.cycle_candidate,
                                             runtime,
@@ -151,7 +166,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                                         outputs=outputs,
                                     )
 
-        diag_row = gr.Row(visible=False)
+        diag_row = gr.Row(visible=False, elem_id="diagnostics")
         with diag_row:
             diag_piece = gr.Image(
                 label="Piece (cropped)", type="numpy", interactive=False, height=260
@@ -188,11 +203,26 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
             multipiece_cb,
             show_grid_cb,
         ]
+        # A solve stream owns its session until it ends. Gradio cancellation
+        # is cooperative: a cancelled stream still delivers the yield already
+        # computing on its worker thread (the Wave-4 browser smoke caught one
+        # landing ~0.5 s AFTER a frame reset, leaving an old-frame table stuck
+        # under the new dropdown value). So nothing that re-frames, re-renders
+        # or re-solves the session may interleave with a stream: those controls
+        # are disabled for its lifetime (candidate buttons render inert until
+        # the session is done) and the chained unlock runs however it ends.
+        stream_locked = [piece_input, solve_btn, template_dd, rotation_dd, show_grid_cb]
+
+        def _set_stream_lock(locked: bool) -> list:
+            return [gr.update(interactive=not locked) for _ in stream_locked]
+
         solve_fn = partial(callbacks.solve, runtime)
-        solve_events = [
-            piece_input.upload(fn=solve_fn, inputs=solve_inputs, outputs=outputs),
-            solve_btn.click(fn=solve_fn, inputs=solve_inputs, outputs=outputs),
-        ]
+        for trigger in (piece_input.upload, solve_btn.click):
+            trigger(
+                fn=partial(_set_stream_lock, True), outputs=stream_locked, queue=False
+            ).then(fn=solve_fn, inputs=solve_inputs, outputs=outputs).then(
+                fn=partial(_set_stream_lock, False), outputs=stream_locked, queue=False
+            )
 
         def _on_template_change(template_id: str, show_grid: bool):
             spec = registry.get(template_id)
@@ -203,20 +233,18 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                 ),
             )
 
-        # Frame changes cancel any in-flight solve stream: a stream solved in
-        # the old frame must not keep painting over the reset (render_outputs
-        # additionally pins a session's views to its own solved-in frame).
+        # Frame changes reset the session (they cannot fire mid-stream — the
+        # stream lock above; render_outputs also pins a session's views to its
+        # own solved-in frame, so no path draws old placements on a new frame).
         template_dd.change(
             fn=_on_template_change,
             inputs=[template_dd, show_grid_cb],
             outputs=[rotation_dd, *outputs],
-            cancels=solve_events,
         )
         rotation_dd.change(
             fn=partial(callbacks.reset_session, runtime),
             inputs=[template_dd, rotation_dd, show_grid_cb],
             outputs=outputs,
-            cancels=solve_events,
         )
         show_grid_cb.change(
             fn=partial(callbacks.refresh_views, runtime),
