@@ -14,9 +14,8 @@ import pytest
 from wcmbot.cli.export_grid import _png_with_dpi, export_template_grid, main
 from wcmbot.config import GridCalibration
 from wcmbot.geometry import register_grid
-from wcmbot.imaging import load_bgr
-from wcmbot.pipeline import prepare_template
-from wcmbot.templates import config_for_spec, load_template_registry
+from wcmbot.pipeline import prepare_registered_template
+from wcmbot.templates import load_template_registry
 from wcmbot.viz import grid_margin
 
 LATTICE_DPI = 60
@@ -75,10 +74,7 @@ def test_export_draws_the_calibrated_lattice_at_print_size(template_id, tmp_path
     assert data is not None
     assert struct.unpack(">IIB", data)[0] == round(LATTICE_DPI / 0.0254)
 
-    cfg = config_for_spec(spec)
-    prepared = prepare_template(
-        load_bgr(str(spec.template_path)), cfg, rotation=spec.default_rotation
-    )
+    cfg, prepared = prepare_registered_template(spec, rotation=spec.default_rotation)
     h, w = prepared.shape
     page_w = round(spec.export_width_cm / 2.54 * LATTICE_DPI)  # physical width
     page_h = round(h * page_w / w)

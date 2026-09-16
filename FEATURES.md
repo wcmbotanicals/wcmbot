@@ -11,6 +11,9 @@ Full architecture and measurement history live in `reimplementation_plan.md`.
 
 ### 1. Matching pipeline
 
+- **Working-resolution cap**: photos above 6 MP are downscaled before
+  segmentation (harness-chosen: a 37.5 MP phone photo went from 2.3 s + 3 GiB
+  to 0.5 s + 0.4 GiB with the gate unchanged)
 - **Background-distance segmentation**: the background is modelled from the
   photo's border band (quadratic Lab trend surface + Mahalanobis distance on
   the residual) and thresholded — zero per-template colour tuning
@@ -22,7 +25,8 @@ Full architecture and measurement history live in `reimplementation_plan.md`.
   soft grid-cell-centre prior and per-template die-cut grid calibration
 - **Ranked candidates**: top placements kept (with outlines) for UI review;
   the top1–top2 margin is the confidence signal
-- **Performance**: ~1 s per piece on CPU; a 25–28-piece grid solves in ~4–5 s
+- **Performance**: ~0.6 s per piece on a laptop CPU (expect ~2× that or more
+  on a 2-vCPU Space); a 25–28-piece grid solves in ~4–5 s
   (results stream into the UI as pieces finish, with elapsed time shown)
 
 ### 2. Gradio web interface

@@ -25,7 +25,7 @@ import cv2
 import numpy as np
 
 from .config import MatcherConfig, build_matcher_config
-from .geometry import register_grid, rotate_calibration
+from .geometry import TEMPLATE_ROTATIONS, register_grid, rotate_calibration
 from .imaging import (
     bgr_to_rgb,
     crop_border,
@@ -40,6 +40,7 @@ from .matching import get_engine
 from .normalize import PieceNorm, normalize_piece
 from .payload import MatchPayload, PreparedTemplate
 from .segmentation import get_segmenter
+from .templates import TemplateSpec, config_for_spec
 
 # Deskew angles below this are noise (and a warp would only cost interpolation
 # blur), so the piece is matched as-is.
@@ -64,14 +65,20 @@ def prepare_template(
 
     Resolves all template-side, piece-independent work at the boundary so every
     piece can match against the returned bundle without redoing it. ``rotation``
-    is a cardinal multiple of 90 (singles use 0; multipiece passes the template's
-    registry ``default_rotation``). ``cfg.calibration`` is defined in the 0°
-    post-crop frame (where the registry fits were performed), so it is
-    rotation-transformed here before registration (identity at 0°/for
-    uncalibrated templates — see ``geometry.rotate_calibration``). The result is
+    is one of :data:`~wcmbot.geometry.TEMPLATE_ROTATIONS` (0/180 — enforced
+    here, the one owner; singles use 0, multipiece the registry
+    ``default_rotation``). ``cfg.calibration`` is defined in the 0° post-crop
+    frame (where the registry fits were performed), so it is rotation-mapped
+    here before registration (see ``geometry.rotate_calibration``). The result is
     **representation-independent**: the correlation field is owned/built by the
     engine from ``rgb``.
     """
+    if rotation not in TEMPLATE_ROTATIONS:
+        raise ValueError(
+            f"template rotation must be one of {TEMPLATE_ROTATIONS}, got "
+            f"{rotation} — register_grid does not transpose the grid, so a "
+            "quarter-turned template would contradict its own lattice"
+        )
     cropped = crop_border(template_bgr, cfg.crop_x, cfg.crop_y)
     rgb = bgr_to_rgb(rotate_quadrant(cropped, rotation))
     cal = rotate_calibration(cfg.calibration, rotation, cropped.shape[:2])
@@ -79,6 +86,22 @@ def prepare_template(
         rgb=rgb,
         grid=register_grid(rgb.shape[:2], cfg, calibration=cal),
         prep_key=_prep_cfg_key(cfg),
+    )
+
+
+def prepare_registered_template(
+    spec: TemplateSpec,
+    *,
+    rotation: int,
+    extra_overrides: dict[str, object] | None = None,
+) -> tuple[MatcherConfig, PreparedTemplate]:
+    """A registry template's config (``templates.config_for_spec`` +
+    ``extra_overrides``) and its template image loaded and prepared at
+    ``rotation`` — the one spelling for the app runtime, the export CLI and
+    the harness."""
+    cfg = config_for_spec(spec, extra_overrides)
+    return cfg, prepare_template(
+        load_bgr(str(spec.template_path)), cfg, rotation=rotation
     )
 
 

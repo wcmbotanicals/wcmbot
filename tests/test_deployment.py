@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,3 +67,12 @@ def test_hf_sync_version_step_needs_no_runtime_deps():
     # Any PEP 440 version: a shallow tagless checkout (CI) yields "0+unknown";
     # the sync job fetches full history, so it resolves the pushed tag.
     assert re.fullmatch(r"\d+(\.\d+)*(\+[\w.]+)?", result.stdout.strip())
+
+
+def test_requirements_txt_mirrors_pyproject_dependencies():
+    # The Space installs requirements.txt; pip/uv installs pyproject. One list,
+    # spelled twice — keep the spellings identical (floors included).
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    lines = (ROOT / "requirements.txt").read_text().splitlines()
+    reqs = [line for line in lines if line and not line.startswith("#")]
+    assert sorted(reqs) == sorted(project["dependencies"])

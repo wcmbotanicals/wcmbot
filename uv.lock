@@ -2290,9 +2290,9 @@ rembg = [
 
 [package.metadata]
 requires-dist = [
-    { name = "gradio" },
-    { name = "numpy" },
-    { name = "opencv-python-headless" },
+    { name = "gradio", specifier = ">=6.27" },
+    { name = "numpy", specifier = ">=2" },
+    { name = "opencv-python-headless", specifier = ">=5" },
     { name = "playwright", marker = "extra == 'dev'" },
     { name = "pytest", marker = "extra == 'dev'" },
     { name = "pytest-playwright", marker = "extra == 'dev'" },

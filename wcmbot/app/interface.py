@@ -206,21 +206,32 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
         # computing on its worker thread (the Wave-4 browser smoke caught one
         # landing ~0.5 s AFTER a frame reset, leaving an old-frame table stuck
         # under the new dropdown value). So nothing that re-frames, re-renders
-        # or re-solves the session may interleave with a stream: those controls
-        # are disabled for its lifetime (candidate buttons render inert until
-        # the session is done) and the chained unlock runs however it ends.
+        # or re-solves a session may interleave with a stream:
+        # - the lock step disables those controls AND clears the session, so
+        #   the previous solve's candidate buttons are re-rendered away rather
+        #   than staying live under the new photo (new ones render inert until
+        #   the session is done). It is QUEUED on purpose: a State written by a
+        #   queue-free event does not fire gr.render, so the stale buttons
+        #   survived until the stream's first yield (browser-test measured);
+        # - the unlock hangs off BOTH `.then` and `.failure` of the solve step —
+        #   Gradio 6 skips `.then` after a failed step (e.g. an upload its image
+        #   preprocessing cannot decode), which otherwise left every control
+        #   disabled until a page reload.
         stream_locked = [piece_input, solve_btn, template_dd, rotation_dd, show_grid_cb]
 
-        def _set_stream_lock(locked: bool) -> list:
-            return [gr.update(interactive=not locked) for _ in stream_locked]
+        def _begin_stream() -> list:
+            return [*(gr.update(interactive=False) for _ in stream_locked), None]
+
+        def _end_stream() -> list:
+            return [gr.update(interactive=True) for _ in stream_locked]
 
         solve_fn = partial(callbacks.solve, runtime)
         for trigger in (piece_input.upload, solve_btn.click):
-            trigger(
-                fn=partial(_set_stream_lock, True), outputs=stream_locked, queue=False
-            ).then(fn=solve_fn, inputs=solve_inputs, outputs=outputs).then(
-                fn=partial(_set_stream_lock, False), outputs=stream_locked, queue=False
+            solving = trigger(fn=_begin_stream, outputs=[*stream_locked, session]).then(
+                fn=solve_fn, inputs=solve_inputs, outputs=outputs
             )
+            solving.then(fn=_end_stream, outputs=stream_locked, queue=False)
+            solving.failure(fn=_end_stream, outputs=stream_locked, queue=False)
 
         def _on_template_change(template_id: str, show_grid: bool):
             spec = registry.get(template_id)

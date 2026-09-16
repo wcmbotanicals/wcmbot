@@ -19,8 +19,8 @@ from ..config import MatcherConfig
 from ..imaging import load_bgr
 from ..multipiece import find_multipiece_regions, iter_region_crops
 from ..payload import PreparedTemplate
-from ..pipeline import find_piece, prepare_template
-from ..templates import TemplateRegistry, config_for_spec
+from ..pipeline import find_piece, prepare_registered_template
+from ..templates import TemplateRegistry
 from ..viz import DIAGNOSTIC_KEYS, build_multipiece_overview
 from . import views
 from .state import PieceSolve, SolveSession
@@ -55,12 +55,11 @@ class AppRuntime:
         key = (template_id, int(rotation))
         hit = self._prepared.get(key)
         if hit is None:
-            spec = self.registry.get(template_id)
-            cfg = config_for_spec(spec, self.extra_overrides)
-            template = prepare_template(
-                load_bgr(str(spec.template_path)), cfg, rotation=int(rotation)
+            hit = prepare_registered_template(
+                self.registry.get(template_id),
+                rotation=int(rotation),
+                extra_overrides=self.extra_overrides,
             )
-            hit = (cfg, template)
             self._prepared[key] = hit
         return hit
 
@@ -72,18 +71,10 @@ def render_outputs(
     rotation: int,
     show_grid: bool,
 ) -> tuple:
-    """Derive the full :data:`OUTPUT_FIELDS` tuple from a session.
-
-    A session is always rendered in the frame it was **solved** in (its stored
-    ``template_id``/``rotation``), not the current dropdown values — a
-    session's placements are only meaningful in its own frame. (The interface
-    also locks the frame controls while a stream runs, so a frame change
-    cannot interleave with one; this pin is the render-side invariant, not a
-    recovery path.) The passed ``template_id``/``rotation`` drive only the
-    blank (no-session) render.
-    """
-    if session is not None:
-        template_id, rotation = session.template_id, session.rotation
+    """Derive the full :data:`OUTPUT_FIELDS` tuple from a session, in the
+    current (template, rotation) frame. A live session is always in that frame:
+    the interface's stream lock makes a frame change impossible mid-solve, and
+    every frame change resets the session."""
     _, template = runtime.prepared(template_id, rotation)
     diag = views.diagnostics_views(session)
     return (
@@ -125,9 +116,7 @@ def solve(
         return
 
     cfg, template = runtime.prepared(template_id, rotation)
-    session = SolveSession(
-        template_id=template_id, rotation=rotation, multipiece=bool(multipiece)
-    )
+    session = SolveSession(multipiece=bool(multipiece))
     start = time.perf_counter()
 
     try:

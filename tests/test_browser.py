@@ -32,6 +32,8 @@ pytestmark = pytest.mark.browser
 PIECES = Path(__file__).resolve().parents[1] / "media" / "pieces"
 # Generous: CI runners solve a 28-piece grid far slower than a dev laptop.
 SOLVE_TIMEOUT_MS = 120_000
+# An unlock is a queue-free round trip; seconds means it never came.
+UNLOCK_TIMEOUT_MS = 10_000
 
 
 @pytest.fixture(scope="module")
@@ -160,3 +162,66 @@ def test_stream_locks_session_controls_until_done(page: Page, app_url: str):
     _choose(page, "Template rotation (degrees)", "180")
     expect(page.locator("#location")).to_have_text(views.PROMPT_UPLOAD)
     expect(summary).to_have_text(views.PROMPT_DETAILS)
+
+
+def test_undecodable_upload_releases_the_stream_lock(
+    page: Page, app_url: str, tmp_path: Path
+):
+    # Gradio's image preprocessing fails before solve runs; `.then` steps do
+    # not fire after a failed step, so the unlock must also hang off
+    # `.failure` or every control stays disabled until a page reload.
+    bogus = tmp_path / "bogus.jpg"
+    bogus.write_text("not an image")
+    _open(page, app_url)
+    _open_settings(page)
+    _upload(page, bogus)
+    # Settle point: the failed event stamps its status tracker onto the outputs
+    # (the lock applies before that, so "enabled" can't be read too early).
+    expect(page.locator("#location")).to_contain_text("Error")
+    for control in (
+        page.get_by_role("button", name="🔍 Find piece location"),
+        page.get_by_label("Template", exact=True),
+        page.get_by_label("Template rotation (degrees)", exact=True),
+    ):
+        expect(control).to_be_enabled(timeout=UNLOCK_TIMEOUT_MS)
+    expect(page.locator("#piece-input input[type=file]")).to_have_count(1)
+
+
+def test_new_solve_clears_the_previous_sessions_candidate_buttons(
+    page: Page, app_url: str
+):
+    # The previous session's candidate buttons must be gone before the new
+    # stream's first yield paints — left live, a click repaints (or writes
+    # back) the OLD session under the new photo. Ordering, not a fixed wait:
+    # an observer timestamps both events.
+    case = next(c for c in load_singles() if c.piece == "grass_piece_1.jpg")
+    _open(page, app_url)
+    _open_settings(page)
+    page.get_by_label("Multipiece mode (batch)").uncheck()
+    _upload(page, PIECES / case.template_id / case.piece)
+    expect(page.locator("#candidates button:enabled")).not_to_have_count(0)
+
+    page.get_by_label("Multipiece mode (batch)").check()
+    page.evaluate(
+        """() => {
+        window.__t = {};
+        const stamp = () => {
+          const now = performance.now();
+          const live = document.querySelectorAll("#candidates button:enabled");
+          if (live.length === 0 && window.__t.cleared === undefined)
+            window.__t.cleared = now;
+          const summary = document.querySelector("#summary").innerText;
+          if (/Solving \\d+\\//.test(summary) && window.__t.streaming === undefined)
+            window.__t.streaming = now;
+        };
+        new MutationObserver(stamp).observe(document.body, {
+          subtree: true, childList: true, characterData: true, attributes: true,
+        });
+      }"""
+    )
+    _upload(page, PIECES / "grass_puzzle" / "difficult_multipiece.jpg")
+    page.wait_for_function(
+        "() => window.__t.streaming !== undefined", timeout=SOLVE_TIMEOUT_MS
+    )
+    t = page.evaluate("() => window.__t")
+    assert "cleared" in t and t["cleared"] <= t["streaming"], t

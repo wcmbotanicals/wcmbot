@@ -57,7 +57,7 @@ from pathlib import Path
 from wcmbot import MatcherConfig, PreparedTemplate, find_piece, prepare_template
 from wcmbot.imaging import load_bgr
 from wcmbot.multipiece import iter_multipiece_payloads, iter_region_crops
-from wcmbot.pipeline import piece_front_end
+from wcmbot.pipeline import piece_front_end, prepare_registered_template
 from wcmbot.templates import config_for_spec, load_template_registry
 
 HERE = Path(__file__).resolve().parent
@@ -249,10 +249,9 @@ def run_multipiece(overrides: dict[str, object] | None = None) -> list[GridResul
     spec_data = load_multipiece_expected()
     template_id = spec_data["template_id"]
     spec = REGISTRY.get(template_id)
-    cfg = config_for(template_id, overrides)
     # Prepare the template once (multipiece solves at the registry default_rotation).
-    prepared = prepare_template(
-        load_bgr(os.fspath(spec.template_path)), cfg, rotation=spec.default_rotation
+    cfg, prepared = prepare_registered_template(
+        spec, rotation=spec.default_rotation, extra_overrides=overrides
     )
     results: list[GridResult] = []
 

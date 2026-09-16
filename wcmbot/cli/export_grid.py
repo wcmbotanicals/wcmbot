@@ -37,18 +37,20 @@ from pathlib import Path
 import cv2
 
 from ..geometry import TEMPLATE_ROTATIONS
-from ..imaging import load_bgr, resize, rgb_to_bgr
-from ..pipeline import prepare_template
-from ..templates import TemplateRegistry, config_for_spec, load_template_registry
+from ..imaging import resize, rgb_to_bgr
+from ..pipeline import prepare_registered_template
+from ..templates import TemplateRegistry, load_template_registry
 from ..viz import (
     PRINT_GRID_STYLE,
     PRINT_TEMPLATE_ALPHA,
+    check_alpha,
     draw_grid_on_template,
     fade_toward_white,
     grid_margin,
 )
 
 _CM_PER_INCH = 2.54
+DEFAULT_DPI = 150
 # PNG layout: 8-byte signature + IHDR chunk (4 length + 4 type + 13 data +
 # 4 CRC). Ancillary chunks such as pHYs may appear anywhere after IHDR and
 # before IDAT, so inserting at this fixed offset is always valid.
@@ -71,7 +73,7 @@ def _png_with_dpi(png_bytes: bytes, dpi: int) -> bytes:
 def export_template_grid(
     template_id: str,
     *,
-    dpi: int = 150,
+    dpi: int = DEFAULT_DPI,
     alpha: float = PRINT_TEMPLATE_ALPHA,
     output_path: str | Path | None = None,
     rotation: int | None = None,
@@ -88,15 +90,8 @@ def export_template_grid(
     spec = registry.get(template_id)
     if rotation is None:
         rotation = spec.default_rotation
-    if rotation not in TEMPLATE_ROTATIONS:
-        raise ValueError(
-            f"rotation must be one of {TEMPLATE_ROTATIONS}, got {rotation} — the "
-            "matching grid does not transpose"
-        )
 
-    prepared = prepare_template(
-        load_bgr(str(spec.template_path)), config_for_spec(spec), rotation=rotation
-    )
+    _, prepared = prepare_registered_template(spec, rotation=rotation)
     template_h, template_w = prepared.shape
     pixels_per_cm = dpi / _CM_PER_INCH
     page_w = round(spec.export_width_cm * pixels_per_cm)
@@ -112,7 +107,8 @@ def export_template_grid(
     page = resize(
         fade_toward_white(prepared.rgb, alpha),
         (page_w, page_h),
-        interpolation=cv2.INTER_LANCZOS4 if page_w > template_w else cv2.INTER_AREA,
+        # LANCZOS4 for the usual upscale to print DPI, imaging's shrink default
+        interpolation=cv2.INTER_LANCZOS4 if page_w > template_w else None,
     )
     grid = prepared.grid.scaled(page_w / template_w, page_h / template_h)
     sheet = draw_grid_on_template(page, grid, style=PRINT_GRID_STYLE)
@@ -145,12 +141,9 @@ def export_template_grid(
 def _opacity(text: str) -> float:
     """argparse type for ``--alpha``: a template opacity in (0, 1]."""
     try:
-        value = float(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
-    if not 0.0 < value <= 1.0:
-        raise argparse.ArgumentTypeError(f"must be in (0, 1], got {text}")
-    return value
+        return check_alpha(float(text))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -159,7 +152,10 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("template", nargs="?", help="Template ID (e.g. 'grass_puzzle')")
     parser.add_argument(
-        "--dpi", type=int, default=150, help="Dots per inch (default: 150)"
+        "--dpi",
+        type=int,
+        default=DEFAULT_DPI,
+        help=f"Dots per inch (default: {DEFAULT_DPI})",
     )
     parser.add_argument(
         "--alpha",

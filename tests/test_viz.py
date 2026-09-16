@@ -16,6 +16,7 @@ from wcmbot.viz import (
     PAIR_TILE_HEIGHT,
     PRINT_GRID_STYLE,
     SCREEN_GRID_STYLE,
+    TextHalo,
     build_multipiece_overview,
     draw_grid_on_template,
     draw_match_outline,
@@ -117,21 +118,21 @@ def test_print_labels_name_the_row_and_col_of_the_cell_they_sit_in(monkeypatch):
     # "R<row>" over a "C<col>" label, centred on the lattice's cell centre, whose
     # whole painted box (halo included) lies inside the cell the lattice's
     # px_to_cell maps it to — the (row, col) the matcher reports.
-    calls: list[tuple[str, tuple[float, float], float, int]] = []
+    calls: list[tuple[str, tuple[float, float], float, TextHalo | None]] = []
 
-    def record(canvas, text, anchor, height_px, color, *, halo_px=0, **_):
-        calls.append((text, anchor, height_px, halo_px))
+    def record(canvas, text, anchor, height_px, color, *, halo=None, **_):
+        calls.append((text, anchor, height_px, halo))
 
     monkeypatch.setattr(viz, "draw_text", record)
     draw_grid_on_template(_gray_image(), _LATTICE, style=PRINT_GRID_STYLE)
     m = grid_margin(_LATTICE)
 
     labelled: dict[str, set[tuple[int, int]]] = {"R": set(), "C": set()}
-    for text, (ax, ay), height_px, halo_px in calls:
+    for text, (ax, ay), height_px, halo in calls:
         if text[0] not in labelled:
             continue  # the margin numbers
-        assert halo_px > 0
-        w, h = text_extent(text, height_px, halo_px)
+        assert halo is not None and halo.width_px > 0
+        w, h = text_extent(text, height_px, halo)
         cell = _LATTICE.px_to_cell(ax - m, ay - m)
         for dx, dy in ((-w / 2, -h / 2), (w / 2, h / 2)):  # box corners
             assert _LATTICE.px_to_cell(ax + dx - m, ay + dy - m) == cell

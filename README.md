@@ -39,16 +39,18 @@ vision. It is a piece-to-template *localizer*, not an edge-to-edge assembler.
 One committed classical method per stage (no fallbacks; an AI feature-matching
 engine is a reserved future seam, not shipped):
 
-1. **Background-distance segmentation** — the background is modelled from the
+1. **Working resolution** — photos above 6 MP are downscaled first (bounds
+   time and memory on phone photos; harness-chosen, gate-neutral).
+2. **Background-distance segmentation** — the background is modelled from the
    photo's border band (quadratic Lab trend surface + Mahalanobis distance) and
    thresholded; zero per-template colour tuning.
-2. **Contour normalization** — a turning-angle corner signature on the clean
+3. **Contour normalization** — a turning-angle corner signature on the clean
    mask boundary yields the piece's corners, deskew angle, core size (→ scale)
    and per-side flat/tab/hole classification.
-3. **Grayscale correlation search** — a coarse-pyramid + ROI-refined,
+4. **Grayscale correlation search** — a coarse-pyramid + ROI-refined,
    multi-rotation masked CCOEFF correlation over the template, combined with a
    soft grid-cell-centre prior and a per-template die-cut grid calibration.
-4. **Ranked candidates** — the top placements (with outlines) are kept for
+5. **Ranked candidates** — the top placements (with outlines) are kept for
    review in the UI.
 
 Correctness is pinned by a frozen ground-truth gate (73 labelled cases) run via

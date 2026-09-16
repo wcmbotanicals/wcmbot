@@ -53,9 +53,7 @@ def _payload(n_matches: int = 3) -> MatchPayload:
 
 
 def _session(multipiece: bool = False, n_pieces: int = 1) -> SolveSession:
-    session = SolveSession(
-        template_id="grass_puzzle", rotation=0, multipiece=multipiece, done=True
-    )
+    session = SolveSession(multipiece=multipiece, done=True)
     for i in range(1, n_pieces + 1):
         session.pieces.append(PieceSolve(index=i, payload=_payload()))
     session.total_expected = n_pieces
@@ -104,9 +102,7 @@ def test_location_markdown_states():
 
 def test_summary_markdown_streaming_first_yield_has_no_pieces_yet():
     # regression: the overview yield precedes any solved piece — must not index
-    session = SolveSession(
-        template_id="grass_puzzle", rotation=0, multipiece=True, total_expected=25
-    )
+    session = SolveSession(multipiece=True, total_expected=25)
     assert "0/25" in views.summary_markdown(session)
 
 
@@ -178,17 +174,6 @@ def test_template_view_grid_is_the_prepared_calibrated_lattice(runtime):
     uniform = register_grid(template.shape, replace(cfg, calibration=GridCalibration()))
     assert uniform != template.grid
     assert not np.array_equal(view, draw_grid_on_template(template.rgb, uniform))
-
-
-def test_render_outputs_pins_session_to_its_solved_frame(runtime):
-    # stale-frame regression: a session solved at rotation 0 must render in the
-    # rotation-0 frame even when the dropdown (caller args) says 180 — a solve
-    # stream outliving a frame change must not paint old placements onto the
-    # new frame's template.
-    session = _session()  # solved at rotation 0
-    stale = callbacks.render_outputs(runtime, session, "grass_puzzle", 180, False)
-    frame0 = callbacks.render_outputs(runtime, session, "grass_puzzle", 0, False)
-    assert np.array_equal(stale[3], frame0[3])
 
 
 def test_render_outputs_blank_shape(runtime):

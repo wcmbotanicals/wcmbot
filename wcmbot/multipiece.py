@@ -98,12 +98,6 @@ def _order_regions(regions: list[MultipieceRegion]) -> list[MultipieceRegion]:
     return ordered
 
 
-def _scale_region(region: MultipieceRegion, sx: float, sy: float) -> MultipieceRegion:
-    """A region detected on a downscaled copy, mapped to the full-res frame."""
-    cnt = np.rint(region.contour * np.array([sx, sy])).astype(np.int32)
-    return _region_from_contour(cnt)
-
-
 def find_multipiece_regions(
     image_bgr: np.ndarray, cfg: MatcherConfig
 ) -> list[MultipieceRegion]:
@@ -125,7 +119,7 @@ def find_multipiece_regions(
     if work is not image_bgr:
         sx = image_bgr.shape[1] / work.shape[1]
         sy = image_bgr.shape[0] / work.shape[0]
-        regions = [_scale_region(r, sx, sy) for r in regions]
+        regions = [r.scaled(sx, sy) for r in regions]
     return _order_regions(regions)
 
 

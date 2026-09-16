@@ -1,8 +1,9 @@
 """wcmbot — match a jigsaw-piece photo to its (row, col, rotation) in a template.
 
-Public API re-exports (signatures evolve freely; see ``pipeline``). Heavy
-submodules import lazily within ``pipeline``/``matching`` to keep import light on
-HF CPU.
+Public API re-exports (signatures evolve freely; see ``pipeline``). Importing
+the package pulls in the core deps (numpy, OpenCV); only the optional extras
+(torch, rembg) import lazily, at their config-selected call sites — so a
+core-deps install (the HF Space) never needs them (tests/test_deployment.py).
 """
 
 from . import _version

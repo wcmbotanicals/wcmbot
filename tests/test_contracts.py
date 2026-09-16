@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
 
+import cv2
 import numpy as np
 import pytest
 
@@ -29,6 +30,7 @@ from wcmbot.imaging import (
     to_bgr,
 )
 from wcmbot.payload import Match, MatchPayload
+from wcmbot.pipeline import piece_front_end
 
 
 # --- config ---------------------------------------------------------------- #
@@ -116,6 +118,16 @@ def test_registry_bad_default_raises(tmp_path):
         load_template_registry(bad)
 
 
+def test_registry_rejects_quarter_turn_default_rotation(tmp_path):
+    bad = tmp_path / "templates.json"
+    bad.write_text(
+        '{"default_template": "a", "templates": [{"id": "a", '
+        '"template_path": "x.png", "rows": 1, "cols": 1, "default_rotation": 90}]}'
+    )
+    with pytest.raises(ValueError, match="default_rotation"):
+        load_template_registry(bad)
+
+
 def test_registry_loads_both_templates():
     reg = load_template_registry()
     assert {"sample_puzzle", "grass_puzzle"} <= set(reg.templates)
@@ -183,6 +195,19 @@ def test_limit_pixels_caps_area_and_keeps_aspect():
     assert limit_pixels(img, 12_000_000) is img  # already within the cap
 
 
+def test_piece_front_end_caps_to_the_working_resolution():
+    # find_piece and --tabs-only share this front-end; the cap bounds HF time
+    # and memory (a 37.5 MP photo: 2.3 s + 3 GiB uncapped), so dropping it
+    # must fail a test, not just silently slow the Space down.
+    img = np.full((3000, 4000, 3), 235, np.uint8)
+    cv2.rectangle(img, (1500, 1000), (2500, 2000), (40, 90, 30), -1)
+    cfg = build_matcher_config({"max_input_px": 1_200_000})
+    working, mask, norm = piece_front_end(img, cfg)
+    assert working.shape[0] * working.shape[1] <= 1_200_000
+    assert mask.shape == working.shape[:2]  # one frame for image, mask, corners
+    assert norm.core_corners.max() < max(working.shape[:2])
+
+
 def test_crop_border_symmetric():
     img = np.zeros((100, 120, 3), dtype=np.uint8)
     out = crop_border(img, 5, 7)  # px per side
@@ -203,9 +228,10 @@ def test_prepare_template_crops_rotates_registers():
     assert prepared.shape == (86, 110)  # cropped: (100 - 2*7, 120 - 2*5)
     assert prepared.rgb.shape == (86, 110, 3)
     assert (prepared.grid.cols, prepared.grid.rows) == (36, 28)
-    # a 90° cardinal rotation swaps the cropped extent's H/W
-    rotated = prepare_template(template_bgr, cfg, rotation=90)
-    assert rotated.shape == (110, 86)
+    assert prepare_template(template_bgr, cfg, rotation=180).shape == (86, 110)
+    # quarter turns do not exist (the grid never transposes) — the owner raises
+    with pytest.raises(ValueError, match="rotation"):
+        prepare_template(template_bgr, cfg, rotation=90)
 
 
 def test_prepare_template_rotates_calibration():
@@ -228,10 +254,6 @@ def test_prepare_template_rotates_calibration():
     at180 = prepare_template(template_bgr, cfg, rotation=180)
     assert at180.grid.origin_x == pytest.approx(1620 * (1 - 0.9917) - 9.25)
     assert at180.grid.origin_y == pytest.approx(1260 * (1 - 0.995) - 4.74)
-    # 90/270 with a fitted calibration is unsupported (register_grid does not
-    # transpose the grid) — loud error, not a silently wrong grid.
-    with pytest.raises(ValueError, match="90/270"):
-        prepare_template(template_bgr, cfg, rotation=90)
 
 
 def test_find_piece_rejects_mismatched_prepare_cfg():

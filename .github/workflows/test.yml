@@ -63,20 +63,20 @@ jobs:
         run: |
           uv run ruff check
 
-      # Step 5: Install Playwright's Chromium (+ its system libraries) for the
+      # Step 6: Install Playwright's Chromium (+ its system libraries) for the
       # browser smoke (tests/test_browser.py)
       - name: Install Playwright browsers
         run: |
           uv run playwright install --with-deps chromium
 
-      # Step 6: Run pytest tests
+      # Step 7: Run pytest tests
       # Pytest options live in pyproject.toml [tool.pytest.ini_options]
       # Using short traceback format for cleaner output
       - name: Run tests with pytest
         run: |
           uv run pytest --tb=short
 
-      # Step 7: Generate test summary
+      # Step 8: Generate test summary
       # Display a summary of test results in the workflow logs
       - name: Test Summary
         if: always()
@@ -111,4 +111,4 @@ jobs:
 
       - name: Run the non-browser suite
         run: |
-          python -m pytest -m "not browser" --ignore=tests/test_browser.py
+          python -m pytest --ignore=tests/test_browser.py

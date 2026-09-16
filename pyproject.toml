@@ -15,10 +15,15 @@ dynamic = ["version"]
 # The Wave-3 pruning: Pillow/plotly/onnxruntime/vismatch are gone (imaging is
 # cv2-only, the app uses plain Gradio images, the export CLI writes its own
 # PNG pHYs chunk). rembg/torch are optional extras — import-safe on HF CPU.
+# Floors, not pins (the user's latest-stack policy): the code needs OpenCV 5
+# (viz.draw_text uses its TrueType FontFace API — 4.x has none), and the gate
+# was last measured on numpy 2 / gradio 6.27. An existing venv would otherwise
+# keep an older satisfying version. requirements.txt mirrors this list
+# (tests/test_deployment.py enforces it).
 dependencies = [
-    "numpy",
-    "opencv-python-headless",
-    "gradio",
+    "numpy>=2",
+    "opencv-python-headless>=5",
+    "gradio>=6.27",
 ]
 
 [project.urls]

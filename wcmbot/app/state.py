@@ -61,15 +61,13 @@ class PieceSolve:
 class SolveSession:
     """Everything one solve run produced, in display order.
 
-    ``rotation`` is the template rotation the matches were computed in — a
-    rotation change invalidates the whole session (the app resets it rather
-    than displaying stale placements in the wrong frame, which the legacy app
-    happily did). ``total_expected`` lets the streamed view report progress
-    ("3/28") before all pieces are solved; ``done`` flips on the final yield.
+    A session belongs to the (template, rotation) frame it was solved in; any
+    frame change resets it (the app never displays placements in the wrong
+    frame, which the legacy app happily did). ``total_expected`` lets the
+    streamed view report progress ("3/28") before all pieces are solved;
+    ``done`` flips on the final yield.
     """
 
-    template_id: str
-    rotation: int
     multipiece: bool
     pieces: list[PieceSolve] = field(default_factory=list)
     overview_rgb: np.ndarray | None = None

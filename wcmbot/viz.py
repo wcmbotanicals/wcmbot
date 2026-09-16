@@ -32,13 +32,13 @@ rotation is reused from ``imaging`` rather than re-spelled. Colours are **RGB**
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import lru_cache
+from typing import Literal
 
 import cv2
 import numpy as np
 
 from .geometry import GridRegistration
-from .imaging import bgr_to_rgb, rotate_quadrant
+from .imaging import bgr_to_rgb, resize, rotate_quadrant
 from .payload import Match, MatchPayload, MultipieceRegion
 
 # --- presentation constants (named, single-sourced; not MatcherConfig) ------ #
@@ -157,6 +157,8 @@ LABEL_STRIP_INSET_PX = 8  # left text inset
 OVERVIEW_LABEL_HEIGHT_FRAC = 0.37
 OVERVIEW_LABEL_MIN_HEIGHT_PX = 31
 OVERVIEW_LABEL_PAD_PX = 6  # black plate padding around the index
+# The overview is a diagnostic thumbnail: its longer side is capped here.
+OVERVIEW_MAX_DIM = 1400
 
 
 def _cell_pitch(grid: GridRegistration) -> float:
@@ -170,57 +172,68 @@ def grid_margin(grid: GridRegistration) -> int:
     return round(GRID_MARGIN_FRAC * _cell_pitch(grid))
 
 
+def check_alpha(alpha: float) -> float:
+    """Validate a template opacity: ``alpha`` in (0, 1] (NaN rejected)."""
+    if not 0.0 < alpha <= 1.0:
+        raise ValueError(f"alpha must be in (0, 1], got {alpha}")
+    return alpha
+
+
 def fade_toward_white(image_rgb: np.ndarray, alpha: float) -> np.ndarray:
     """``alpha·image + (1 − alpha)·white`` — the print export's template fade
     (``alpha`` = template opacity in (0, 1]; 1 returns the image unchanged)."""
-    if not 0.0 < alpha <= 1.0:
-        raise ValueError(f"alpha must be in (0, 1], got {alpha}")
+    check_alpha(alpha)
     return cv2.convertScaleAbs(image_rgb, alpha=alpha, beta=255.0 * (1.0 - alpha))
 
 
-def _glyph_mask(text: str, size: int) -> np.ndarray:
-    """``text`` rendered white-on-black at font ``size`` into a mask cropped to
-    its **ink** box (``getTextSize`` reports the em line box, whose empty
-    ascender space would centre digits visibly high). Uncached; see
-    :func:`_text_mask`."""
+def _text_mask(text: str, size: int, pad_px: int = 0) -> np.ndarray:
+    """``text`` rendered white-on-black at font ``size``, cropped to its
+    **ink** box (``getTextSize`` reports the em line box, whose empty ascender
+    space would centre digits visibly high), then padded by ``pad_px``."""
     x, y, w, h = cv2.getTextSize((0, 0), text, (0, 0), TEXT_FONT, size, TEXT_WEIGHT)
     pad = size  # generous: glyph overhang beyond the line box
     mask = np.zeros((h + 2 * pad, w + 2 * pad), np.uint8)
     cv2.putText(mask, text, (pad - x, pad - y), 255, TEXT_FONT, size, TEXT_WEIGHT)
     ys, xs = np.nonzero(mask)
     if ys.size == 0:  # whitespace-only text
-        return np.zeros((1, 1), np.uint8)
-    return mask[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+        mask = np.zeros((1, 1), np.uint8)
+    else:
+        mask = mask[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+    return cv2.copyMakeBorder(mask, *(pad_px,) * 4, cv2.BORDER_CONSTANT, value=0)
 
 
-@lru_cache(maxsize=4096)
-def _text_mask(text: str, size: int, halo_px: int) -> np.ndarray:
-    """The (read-only, cached — overlays redraw the same numbers every render)
-    ink mask for ``text``, padded by ``halo_px`` on every side."""
-    mask = _glyph_mask(text, size)
-    if halo_px:
-        mask = cv2.copyMakeBorder(mask, *(halo_px,) * 4, cv2.BORDER_CONSTANT, value=0)
-    mask.flags.writeable = False
-    return mask
-
-
-def _digit_height_per_size() -> float:
-    """Ink height of a digit per unit font size — converts the overlays'
-    digit-height budgets (px) to font sizes."""
-    return _glyph_mask("0", 100).shape[0] / 100
-
-
-_DIGIT_HEIGHT_PER_SIZE = _digit_height_per_size()
+# Ink height of a digit per unit font size: converts the overlays' digit-height
+# budgets (px) to font sizes.
+_DIGIT_HEIGHT_PER_SIZE = _text_mask("0", 100).shape[0] / 100
 
 
 def _font_size(height_px: float) -> int:
     return max(1, round(height_px / _DIGIT_HEIGHT_PER_SIZE))
 
 
-def text_extent(text: str, height_px: float, halo_px: int = 0) -> tuple[int, int]:
-    """``(width, height)`` of the box :func:`draw_text` paints for these
-    arguments (ink box plus halo)."""
-    h, w = _text_mask(text, _font_size(height_px), halo_px).shape
+@dataclass(frozen=True, slots=True)
+class TextHalo:
+    """An outline painted under text: the ink mask dilated by ``width_px``."""
+
+    width_px: int
+    color: tuple[int, int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class TextPlate:
+    """A solid box painted behind text's ink box, ``pad_px`` wider per side."""
+
+    color: tuple[int, int, int]
+    pad_px: int
+
+
+def text_extent(
+    text: str, height_px: float, halo: TextHalo | None = None
+) -> tuple[int, int]:
+    """``(width, height)`` of the ink box (halo included) :func:`draw_text`
+    paints for these arguments."""
+    pad = halo.width_px if halo else 0
+    h, w = _text_mask(text, _font_size(height_px), pad).shape
     return w, h
 
 
@@ -250,28 +263,38 @@ def draw_text(
     height_px: float,
     color: tuple[int, int, int],
     *,
-    align: str = "center",
-    halo_px: int = 0,
-    halo_color: tuple[int, int, int] = CELL_LABEL_HALO_COLOR,
+    align: Literal["center", "left"] = "center",
+    halo: TextHalo | None = None,
+    plate: TextPlate | None = None,
 ) -> None:
     """Draw ``text`` onto ``canvas`` **in place** — the one text primitive of
     every overlay.
 
     ``height_px`` is the digit (cap) height. The ink box is vertically centred
-    on ``anchor``'s y, and horizontally centred on its x (``align="center"``)
-    or starts there (``align="left"``). ``halo_px`` > 0 first paints a
-    ``halo_color`` outline that wide (the text mask dilated), keeping the text
-    legible on any background."""
-    glyphs = _text_mask(text, _font_size(height_px), halo_px)
+    on ``anchor``'s y, and horizontally centred on its x (``"center"``) or
+    starts there (``"left"``). A ``plate`` is painted behind the box, then a
+    ``halo`` outline under the glyphs, keeping text legible on any
+    background."""
+    pad = halo.width_px if halo else 0
+    glyphs = _text_mask(text, _font_size(height_px), pad)
     mh, mw = glyphs.shape
-    left = anchor[0] - mw / 2 if align == "center" else anchor[0] - halo_px
-    top_left = (round(left), round(anchor[1] - mh / 2))
-    if halo_px:
-        kernel = cv2.getStructuringElement(
-            cv2.MORPH_ELLIPSE, (2 * halo_px + 1, 2 * halo_px + 1)
+    left = anchor[0] - mw / 2 if align == "center" else anchor[0] - pad
+    x0, y0 = round(left), round(anchor[1] - mh / 2)
+    if plate:
+        p = plate.pad_px
+        cv2.rectangle(
+            canvas,
+            (x0 - p, y0 - p),
+            (x0 + mw - 1 + p, y0 + mh - 1 + p),
+            plate.color,
+            -1,
         )
-        _blend_mask(canvas, cv2.dilate(glyphs, kernel), top_left, halo_color)
-    _blend_mask(canvas, glyphs, top_left, color)
+    if halo:
+        kernel = cv2.getStructuringElement(
+            cv2.MORPH_ELLIPSE, (2 * halo.width_px + 1, 2 * halo.width_px + 1)
+        )
+        _blend_mask(canvas, cv2.dilate(glyphs, kernel), (x0, y0), halo.color)
+    _blend_mask(canvas, glyphs, (x0, y0), color)
 
 
 def _draw_axis_line(
@@ -355,7 +378,9 @@ def draw_grid_on_template(
     if style.cell_labels:
         label_h = CELL_LABEL_FRAC * pitch
         offset = 0.5 * label_h * (1.0 + CELL_LABEL_LINE_GAP_FRAC)
-        halo_px = max(1, round(CELL_LABEL_HALO_FRAC * label_h))
+        halo = TextHalo(
+            max(1, round(CELL_LABEL_HALO_FRAC * label_h)), CELL_LABEL_HALO_COLOR
+        )
         for row, cy in enumerate(row_ys, start=1):
             for col, cx in enumerate(col_xs, start=1):
                 for text, y in ((f"R{row}", cy - offset), (f"C{col}", cy + offset)):
@@ -365,7 +390,7 @@ def draw_grid_on_template(
                         (cx, y),
                         label_h,
                         GRID_LABEL_COLOR,
-                        halo_px=halo_px,
+                        halo=halo,
                     )
     return canvas
 
@@ -415,8 +440,7 @@ def draw_match_outline(
         center,
         MATCH_LABEL_HEIGHT_PX,
         color,
-        halo_px=MATCH_LABEL_OUTLINE_PX,
-        halo_color=(0, 0, 0),
+        halo=TextHalo(MATCH_LABEL_OUTLINE_PX, (0, 0, 0)),
     )
 
 
@@ -461,56 +485,31 @@ def rotate_masked_piece(
 # multipiece overview + stacking
 # --------------------------------------------------------------------------- #
 def build_multipiece_overview(
-    grid_bgr: np.ndarray,
-    regions: list[MultipieceRegion],
-    colors_rgb: tuple[tuple[int, int, int], ...] = PIECE_COLORS,
-    *,
-    max_dim: int = 1400,
+    grid_bgr: np.ndarray, regions: list[MultipieceRegion]
 ) -> np.ndarray:
     """Diagnostic overview: detected contours + 1-based indices drawn over a
-    downscaled copy of the grid photo (BGR in, RGB out)."""
+    copy of the grid photo downscaled to :data:`OVERVIEW_MAX_DIM` (BGR in, RGB
+    out)."""
     h, w = grid_bgr.shape[:2]
-    scale = min(1.0, max_dim / max(h, w))
-    if scale < 1.0:
-        preview = cv2.resize(
-            grid_bgr, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA
-        )
-    else:
-        preview = grid_bgr.copy()
-    preview = bgr_to_rgb(preview)
+    scale = min(1.0, OVERVIEW_MAX_DIM / max(h, w))
+    preview = bgr_to_rgb(resize(grid_bgr, (int(w * scale), int(h * scale))))
 
     for idx, region in enumerate(regions):
-        color = colors_rgb[idx % len(colors_rgb)]
-        cnt = region.contour
-        if scale < 1.0:
-            cnt = (cnt * scale).astype(np.int32)
-        cv2.drawContours(preview, [cnt], -1, color, 2)
-
-        x, y, bw, bh = region.bbox
-        if scale < 1.0:
-            x, y = int(x * scale), int(y * scale)
-            bw, bh = max(1, int(bw * scale)), max(1, int(bh * scale))
-        cx, cy = x + bw // 2, y + bh // 2
-
-        label = str(idx + 1)
+        color = PIECE_COLORS[idx % len(PIECE_COLORS)]
+        shown = region.scaled(scale, scale)
+        cv2.drawContours(preview, [shown.contour], -1, color, 2)
+        x, y, bw, bh = shown.bbox
         label_h = max(
             OVERVIEW_LABEL_MIN_HEIGHT_PX, OVERVIEW_LABEL_HEIGHT_FRAC * min(bw, bh)
         )
-        text_w, text_h = text_extent(label, label_h)
-        half_w, half_h = text_w / 2, text_h / 2
-        pad = OVERVIEW_LABEL_PAD_PX
-        cv2.rectangle(
+        draw_text(
             preview,
-            (max(0, int(cx - half_w) - pad), max(0, int(cy - half_h) - pad)),
-            (
-                min(preview.shape[1] - 1, int(cx + half_w) + pad),
-                min(preview.shape[0] - 1, int(cy + half_h) + pad),
-            ),
-            (0, 0, 0),
-            -1,
+            str(idx + 1),
+            (x + bw / 2, y + bh / 2),
+            label_h,
+            color,
+            plate=TextPlate((0, 0, 0), OVERVIEW_LABEL_PAD_PX),
         )
-        draw_text(preview, label, (cx, cy), label_h, color)
-
     return preview
 
 
@@ -533,22 +532,14 @@ def stack_images_vertical(
     *,
     gap: int = 8,
     background: int = 255,
-    max_width: int = 0,
 ) -> np.ndarray | None:
     """Stack RGB (or gray) images vertically, left-aligned, on a solid
-    background. ``max_width`` > 0 downscales wider inputs to fit."""
+    background."""
     prepared = _prepare_rgb_u8(images)
     if not prepared:
         return None
 
     max_w = max(img.shape[1] for img in prepared)
-    if max_width and max_w > max_width:
-        scale = max_width / max_w
-        prepared = [
-            cv2.resize(img, (int(img.shape[1] * scale), int(img.shape[0] * scale)))
-            for img in prepared
-        ]
-        max_w = max(img.shape[1] for img in prepared)
 
     heights = [img.shape[0] for img in prepared]
     total_h = sum(heights) + gap * (len(prepared) - 1)
@@ -577,13 +568,7 @@ def stack_images_horizontal(
 
     if height:
         prepared = [
-            cv2.resize(
-                img,
-                (max(1, int(round(img.shape[1] * height / img.shape[0]))), height),
-                interpolation=cv2.INTER_AREA
-                if img.shape[0] > height
-                else cv2.INTER_LINEAR,
-            )
+            resize(img, (max(1, round(img.shape[1] * height / img.shape[0])), height))
             for img in prepared
         ]
 

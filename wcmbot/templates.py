@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import MatcherConfig, build_matcher_config
+from .geometry import TEMPLATE_ROTATIONS
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 TEMPLATE_CONFIG_PATH = BASE_DIR / "media" / "templates" / "templates.json"
@@ -76,6 +77,12 @@ def load_template_registry(
     templates: dict[str, TemplateSpec] = {}
     for entry in templates_data:
         template_id = entry["id"]
+        default_rotation = int(entry.get("default_rotation", 0))
+        if default_rotation not in TEMPLATE_ROTATIONS:
+            raise ValueError(
+                f"Template {template_id!r}: default_rotation must be one of "
+                f"{TEMPLATE_ROTATIONS}, got {default_rotation}"
+            )
         templates[template_id] = TemplateSpec(
             template_id=template_id,
             label=entry.get("label", template_id),
@@ -84,7 +91,7 @@ def load_template_registry(
             cols=int(entry["cols"]),
             crop_x=int(entry.get("crop_x", 0)),
             crop_y=int(entry.get("crop_y", 0)),
-            default_rotation=int(entry.get("default_rotation", 0)),
+            default_rotation=default_rotation,
             export_width_cm=float(entry.get("export_width_cm", 66.0)),
             piece_dirs=tuple(_resolve_path(p) for p in entry.get("piece_dirs", [])),
             matcher_overrides=entry.get("matcher_overrides", {}) or {},

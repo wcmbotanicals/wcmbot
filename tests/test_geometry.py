@@ -99,10 +99,12 @@ def test_register_grid_rejects_bad_shape():
 
 # --- calibration rotation (registry values are fit in the 0° frame) --------- #
 def test_rotate_calibration_identity_is_rotation_invariant():
-    for rotation in (0, 90, 180, 270):
+    for rotation in (0, 180):
         assert rotate_calibration(GridCalibration(), rotation, (280, 360)) == (
             GridCalibration()
         )
+    with pytest.raises(ValueError, match="rotation"):
+        rotate_calibration(GridCalibration(), 90, (280, 360))
 
 
 def test_rotate_calibration_180_sample_puzzle_values():
@@ -137,16 +139,6 @@ def test_rotate_calibration_180_cell_centre_invariance():
         x0, y0 = reg0.cell_center(r, c)
         x1, y1 = reg180.cell_center(reg0.rows + 1 - r, reg0.cols + 1 - c)
         assert (w - x0, h - y0) == pytest.approx((x1, y1))
-
-
-def test_rotate_calibration_90_270_with_calibration_raises():
-    # register_grid keeps cols on the x-axis at every rotation (no grid
-    # transposition), so a fitted calibration cannot be mapped to 90/270 —
-    # loud error, not a silently wrong grid.
-    cal = GridCalibration(offset_x=1.0)
-    for rotation in (90, 270):
-        with pytest.raises(ValueError, match="90/270"):
-            rotate_calibration(cal, rotation, (280, 360))
 
 
 def test_vectorized_grid_accessors_match_scalar():
@@ -196,18 +188,21 @@ def test_grid_edges_bound_the_calibrated_cells():
     assert reg.row_of_y(inner_y + 1e-6).tolist() == list(range(2, reg.rows + 1))
 
 
-def test_scaled_lattice_follows_cv2_resize_pixel_centres():
-    # cv2.resize maps a source pixel position x to (x + 0.5)·s − 0.5; the
-    # scaled lattice must put every such point in the same cell.
-    reg = _calibrated_reg()
+def test_scaled_lattice_is_the_registration_of_the_resized_extent():
+    # One pixel convention (edges): registering a resized extent must equal
+    # scaling the registration of the original — the uncalibrated lattice
+    # spans [0, extent] before and after.
+    cfg = build_matcher_config({"cols": 36, "rows": 28})
     sx, sy = 2.5, 1.75
+    small = register_grid((280, 360), cfg)
+    assert small.scaled(sx, sy) == pytest.approx(
+        register_grid((round(280 * sy), round(360 * sx)), cfg)
+    )
+    # ...and a calibrated lattice's edges scale linearly (origin included).
+    reg = _calibrated_reg()
     big = reg.scaled(sx, sy)
-    assert (big.cols, big.rows) == (reg.cols, reg.rows)
-    assert (big.cell_w, big.cell_h) == pytest.approx((reg.cell_w * sx, reg.cell_h * sy))
-    points = np.random.default_rng(0).uniform([-5, -5], [365, 285], size=(300, 2))
-    for x, y in points:
-        moved = ((x + 0.5) * sx - 0.5, (y + 0.5) * sy - 0.5)
-        assert big.px_to_cell(*moved) == reg.px_to_cell(x, y)
+    assert big.col_edges_x() == pytest.approx(reg.col_edges_x() * sx)
+    assert big.row_edges_y() == pytest.approx(reg.row_edges_y() * sy)
 
 
 def test_template_rotations_are_half_turns_with_a_valid_calibrated_lattice():

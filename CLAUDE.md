@@ -15,7 +15,7 @@ occupies in a known puzzle **template** image. It is a *match-piece-to-template 
   `media/templates/templates.json`). Pieces live under `media/pieces/<template_id>/`.
 - Deployment targets: **HuggingFace Spaces (CPU)** must work; **local GPU** optional.
 
-## ⚠️ Current status: mid-rebuild (Waves 0–3 done; Wave 4 verify & tune next)
+## ⚠️ Current status: mid-rebuild (Waves 0–4 done; Wave 5 grand review next)
 
 The legacy code decayed (`old/wcmbot/matcher.py` ≈ 5072 lines; `old/app.py` ≈ 1919 lines),
 so we are doing a **ground-up rebuild** on branch `rebuild`. **Before writing rebuild
@@ -24,15 +24,21 @@ architecture and decisions. Legacy code lives in `old/` (reference only, not run
 matching core is rebuilt and gate-green: **turning-angle front-end × gray_ccoeff
 representation × soft grid prior × contour separation** (axis B switched from crisp
 binary in Wave 2.5 when the gate went aggregate-first; losers deleted). The search
-is an unconditional coarse-pyramid + ROI refine (~0.8 s/piece, grids ~4–5 s).
-Torch is the parity-checked GPU seam, measured NOT a speed path (2.5 s/piece on
+is an unconditional coarse-pyramid + ROI refine (~0.6 s/piece, grids ~4–5 s).
+Torch is the parity-checked GPU seam, measured NOT a speed path (Wave 2.5: 2.5 s/piece on
 MPS vs 0.8 s OpenCV-CPU). Wave 3 shipped the typed-state Gradio app
 (`wcmbot/app/` — single-piece = batch-of-one, streamed multipiece, outline-only
 placement views, `gr.render` candidate controls, ad banners in `app/ads.py`),
 the export CLI (`wcmbot/cli/export_grid.py`, stdlib pHYs DPI tagging) and the
 packaging rewrite (deps = numpy/opencv-headless/gradio; rembg/gpu extras; CPU
 Dockerfile; root `app.py` is the HF Spaces shim). Template rotation is 0/180
-only — the registered grid never transposes.
+only — the registered grid never transposes. Wave 4 verified and tuned: a
+Playwright browser smoke (which caught a live stale-frame race → a running solve
+stream now locks the session controls), HF deployment guards + a CI `core-deps`
+job, the print export (R/C label per cell, `--alpha` fade, calibrated lattice —
+the app overlay too), the latest-stack upgrade (OpenCV 5 / numpy 2.5 / gradio
+6.27; all overlay text via `viz.draw_text` on OpenCV 5's TrueType API) and a
+harness-derived 6 MP working-resolution cap on input photos.
 
 ## The ground-truth gate (never regress this)
 
@@ -112,8 +118,14 @@ Current structures (signatures still rework freely — no backward compat):
   memoizes one engine per (template, cfg) in a weak-keyed cache).
 - The bake-off axes are **gone** (resolved in Wave 2; losers deleted). Remaining
   `MatcherConfig` selectors: `backend` (opencv/torch — deployment choice) and `engine`
-  (`classical`; `"ai"` is the reserved future seam). The front-end is
-  `normalize.normalize_piece(mask)`.
+  (`classical`; `"ai"` is the reserved future seam). The piece front-end is
+  `pipeline.piece_front_end(piece_bgr, cfg)` (cap to `cfg.max_input_px`, 6 MP →
+  segment → `normalize.normalize_piece(mask)`), shared by `find_piece` and
+  `--tabs-only`.
+- Any drawn grid (app overlay, print export) is `PreparedTemplate.grid` via
+  `viz.draw_grid_on_template` (`GridRegistration.scaled` for resized copies) —
+  never a uniform split. All overlay text goes through `viz.draw_text` (the
+  Hershey `putText` overload ignores thickness on OpenCV 5).
 - Public entry points (rebuild): `prepare_template(template_bgr, cfg, *, rotation=0)`,
   `find_piece(piece_bgr, prepared, cfg)`, `find_piece_in_template(piece_path, template_path, ...)`
   (path convenience shell), `build_matcher_config(overrides)`, `render_primary_views(payload, idx)`,
@@ -128,11 +140,13 @@ Current structures (signatures still rework freely — no backward compat):
 ```bash
 # Setup (prefer uv)
 uv sync --extra dev            # or: pip install -e ".[dev]"
-playwright install             # for the Wave-4 browser smoke (not yet written)
+playwright install chromium    # for the browser smoke (tests/test_browser.py)
 
 # Tests / lint (run after any change — see AGENTS.md)
-pytest -v
+pytest -v                            # includes the gate + the Playwright smoke
+pytest -m "not browser"              # skip the browser smoke
 pytest tests/test_functional.py -v   # the ground-truth gate (live; slow, real images)
+gh workflow run test.yml --ref rebuild   # CI (dev + core-deps jobs) on a branch
 ruff format && ruff check
 
 # Gate runner
@@ -146,7 +160,7 @@ python -m eval.harness --freeze-baseline   # re-anchor after an accepted change
 uv run python -m wcmbot.app.main     # add --accessible (LAN) / --gpu (torch seam)
 
 # Export a template grid
-python -m wcmbot.cli.export_grid sample_puzzle --dpi 150
+python -m wcmbot.cli.export_grid sample_puzzle --dpi 150 --alpha 0.5
 ```
 
 ## Conventions
@@ -156,4 +170,8 @@ python -m wcmbot.cli.export_grid sample_puzzle --dpi 150
   one-liner) — honour the spirit without letting it degrade technical quality.
 - Branch for the rebuild off `copilot/add-ai-matching-method` (the most recently updated branch).
   Don't commit/push unless asked; never commit the `tmp/` reference repos.
+- Dependencies track the **latest** releases (user policy, Wave 4): `requirements.txt`
+  stays unpinned; refresh with `uv lock --upgrade`, keep README `sdk_version` equal to
+  the locked gradio, and re-run the gate. (If gradio then fails to import on `typer`,
+  `uv sync --extra dev --reinstall-package typer`.)
 - License: GPL-3.0.

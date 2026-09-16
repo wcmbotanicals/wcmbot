@@ -83,16 +83,16 @@ class GridRegistration:
         print export's template upscaled to its DPI), so a drawing made on the
         resized image lands on the same physical cells.
 
-        Coordinates here are pixel-index positions (pixel ``i``'s centre is
-        ``i`` — the frame ``px_to_cell`` is evaluated in), and ``cv2.resize``
-        aligns pixel centres, so ``x' = (x + 0.5)·sx − 0.5``: pitch scales,
-        the origin picks up the half-pixel term."""
+        The lattice lives in **edge coordinates** — :func:`register_grid` spans
+        ``[0, extent]`` and :func:`rotate_calibration` maps ``u -> extent - u``
+        — where ``cv2.resize`` (pixel-centre aligned in index terms) is a pure
+        scale ``u -> u·s``: origin and pitch both just scale."""
         return replace(
             self,
             cell_w=self.cell_w * sx,
             cell_h=self.cell_h * sy,
-            origin_x=(self.origin_x + 0.5) * sx - 0.5,
-            origin_y=(self.origin_y + 0.5) * sy - 0.5,
+            origin_x=self.origin_x * sx,
+            origin_y=self.origin_y * sy,
         )
 
     # -- scalar accessors (delegate to the vectorized formula) -- #
@@ -129,37 +129,22 @@ def rotate_calibration(
     over its rotation-0 corner anchors).
 
     The calibrated grid spans ``[offset, offset + pitch·extent]`` per axis;
-    rotating the image maps that box's corners, and the box's new min-corner
-    is the rotated frame's offset (pitches are axis-length ratios, so 180°
-    keeps them and 90°/270° would swap them). ``unrotated_shape`` is the
-    (H, W) of the 0°-frame image the calibration was fit on.
-
-    90°/270° with a non-identity calibration raise: ``register_grid`` keeps
-    ``cfg.cols`` on the x-axis for every rotation (it does not transpose the
-    grid), so a fitted calibration cannot be expressed in those frames —
-    supporting that needs grid transposition first, and no shipped template
-    uses it (registry rotations are 0 and 180). Loud, not silently wrong.
+    rotating the image 180° maps that box's corners, and the box's new
+    min-corner is the rotated frame's offset (pitches are axis-length ratios,
+    so they are kept). ``unrotated_shape`` is the (H, W) of the 0°-frame image
+    the calibration was fit on. Only :data:`TEMPLATE_ROTATIONS` exist
+    (``pipeline.prepare_template`` enforces them).
     """
-    rotation = int(rotation) % 360
-    if rotation not in (0, 90, 180, 270):
-        raise ValueError(f"rotation must be a multiple of 90, got {rotation}")
-    if cal == GridCalibration():  # identity is rotation-invariant
-        return cal
+    if rotation not in TEMPLATE_ROTATIONS:
+        raise ValueError(f"rotation must be one of {TEMPLATE_ROTATIONS}")
     if rotation == 0:
         return cal
-    if rotation == 180:
-        h, w = unrotated_shape
-        return GridCalibration(
-            offset_x=w * (1.0 - cal.pitch_x) - cal.offset_x,
-            offset_y=h * (1.0 - cal.pitch_y) - cal.offset_y,
-            pitch_x=cal.pitch_x,
-            pitch_y=cal.pitch_y,
-        )
-    raise ValueError(
-        "rotate_calibration: 90/270 template rotation with a non-identity "
-        "calibration is unsupported (register_grid does not transpose "
-        "cols/rows across rotations) — fit the calibration at the used "
-        "rotation or add grid transposition first"
+    h, w = unrotated_shape
+    return GridCalibration(
+        offset_x=w * (1.0 - cal.pitch_x) - cal.offset_x,
+        offset_y=h * (1.0 - cal.pitch_y) - cal.offset_y,
+        pitch_x=cal.pitch_x,
+        pitch_y=cal.pitch_y,
     )
 
 

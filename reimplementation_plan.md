@@ -75,21 +75,23 @@ wcmbot/
   templates.py       # TemplateSpec/Registry, load_template_registry(), config_for_spec()
   imaging.py         # load/convert, pad, rotate (one CW sign convention), resize, crop_border
   segmentation.py    # Segmenter protocol; ClassicalSegmenter; optional RembgSegmenter; mask_boundary
-  geometry.py        # GridRegistration (cell centres, px<->cell), core_side_to_scale
+  geometry.py        # GridRegistration (cell centres/edges, px<->cell, scaled), TEMPLATE_ROTATIONS
   normalize.py       # piece front-end: normalize_piece(mask) -> deskew/core_side_px/per-side flat|tab|hole -> tabs
-  matching/          # BinaryRepresentation + CorrelationBackend + MatchEngine; search.py (soft-prior search)
+  matching/          # GrayCCoeffRepresentation + CorrelationBackend + MatchEngine; search.py (soft-prior search)
   pipeline.py        # prepare_template() + find_piece() core; find_piece_in_template() path shell
   multipiece.py      # find_multipiece_regions, iter_region_crops, iter_multipiece_payloads
   viz.py             # outline-only placement rendering + view assembly (render_primary_views /
-                     #   render_placement_pair / render_diagnostics); multipiece overview; UI-agnostic
+                     #   render_placement_pair / render_diagnostics); multipiece overview; the one
+                     #   grid drawer (calibrated lattice, screen/print styles); draw_text; UI-agnostic
   app/               # Wave 3 (shipped): state (typed session) / views / callbacks / interface /
                      #   main + ads.py (the ported banners); root app.py = HF Spaces shim
-  cli/               # Wave 3 (shipped): export_grid.py (stdlib PNG pHYs DPI tagging)
+  cli/               # export_grid.py: print sheet (R/C label per cell, --alpha fade, pHYs DPI)
 eval/
   harness.py         # the gate runner — sweepable, JSON-able, --tabs-only diagnostic
   baseline.csv       # frozen adopted-combo scores (--freeze-baseline anchor)
   data/              # frozen ground truth (singles.csv, multipiece_expected.json)
-tests/               # test_contracts.py (live pins), test_functional.py (the live gate), per-module units
+tests/               # test_contracts.py (live pins), test_functional.py (the live gate), per-module
+                     #   units, test_browser.py (Playwright smoke), test_deployment.py (HF guards)
 ```
 
 ### Key contracts (current — signatures still rework freely, no backward compat)
@@ -108,8 +110,10 @@ tests/               # test_contracts.py (live pins), test_functional.py (the li
   (nested `GridCalibration` — per-template die-cut grid offset+pitch, Wave 2.6,
   identity by default), `scale_window` (±refine around the corner-derived
   scale), `rotations`, `tilt_*`, `top_match_count`, `grid_weight` (soft-prior
-  weight, harness-derived 0.06), `engine` (future-AI seam), `backend`
-  (opencv/torch — deployment choice, not a bake-off axis), plus `segmentation`.
+  weight, harness-derived 0.06), `max_input_px` (working-resolution cap on
+  input photos, harness-derived 6 MP — Wave 4), `engine` (future-AI seam),
+  `backend` (opencv/torch — deployment choice, not a bake-off axis), plus
+  `segmentation`.
   The former bake-off axes (`normalizer`/`representation`/`grid_scoring`) are
   deleted with their losers. Seg overrides go **only** through flat `seg_` keys
   and calibration through flat `grid_cal_` keys; unknown keys raise. Seg modes:
@@ -132,7 +136,8 @@ tests/               # test_contracts.py (live pins), test_functional.py (the li
   boundary arg, not config: singles prepare at 0, multipiece at the registry
   `default_rotation`.
 - **Entry points**: array core `find_piece(piece_bgr, prepared, cfg) ->
-  MatchPayload`; path shell `find_piece_in_template(piece_path, template_path, *,
+  MatchPayload` (its front-end — cap → segment → normalize — is
+  `pipeline.piece_front_end`, shared with the harness `--tabs-only`); path shell `find_piece_in_template(piece_path, template_path, *,
   template_rotation=0, matcher_config=None)`; `build_matcher_config(overrides)`;
   `render_primary_views(payload, idx)` (lives in `viz` with its finer-grained
   siblings `render_placement_pair` / `render_diagnostics`; index clamping is
@@ -164,6 +169,26 @@ tests/               # test_contracts.py (live pins), test_functional.py (the li
   `hsv` in Wave 2.7 — bg_distance defines foreground as far-from-border-
   background, so it cannot select the wrong side.)
 - **Viz constants** stay module-level in `viz.py` (presentation ≠ config).
+- **Drawn grids** → `viz.draw_grid_on_template(image, grid, style)` over the
+  matcher's own `PreparedTemplate.grid` (`GridRegistration.scaled` for a
+  resized copy) — app overlay and print export alike; never a uniform
+  extent/count split (off by up to ~20% of a cell). The rotation set is
+  `geometry.TEMPLATE_ROTATIONS = (0, 180)`.
+- **Overlay text** → `viz.draw_text` (OpenCV 5 TrueType, ink-box placement,
+  dilated-mask halo). The legacy Hershey `putText` overload is not used:
+  OpenCV 5 ignores its stroke thickness.
+- **Session ownership in the app** → a running solve stream owns its session:
+  `interface.py`'s (queued) lock step disables upload/solve/template/rotation/
+  grid controls and clears the session (stale candidate buttons re-render
+  away; new ones render inert until done); the unlock hangs off the solve
+  step's `.then` AND `.failure`. Gradio cancellation is cooperative, so no
+  frame change may interleave with a stream — the lock is the one mechanism
+  (the Wave-3 render-side frame pin was deleted as unreachable).
+- **Template rotations** → `pipeline.prepare_template` enforces
+  `geometry.TEMPLATE_ROTATIONS` (0/180) and the registry rejects any other
+  `default_rotation`; consumers never re-check. **Registered template →
+  (cfg, prepared)** → `pipeline.prepare_registered_template` (app runtime,
+  export, harness).
 
 ## Reference solvers (attribution required)
 
@@ -263,7 +288,14 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   `cli/export_grid.py`, pyproject/docs/Dockerfile rewritten (deps pruned to
   numpy/opencv-headless/gradio; rembg/torch optional extras; CPU Dockerfile).
   Template rotation is 0/180 only (the grid never transposes). See Progress.
-- **4 — Verify & tune:** full harness + pytest + ruff; Gradio/Playwright smoke.
+- **4 — Verify & tune: DONE.** Playwright browser smoke (found and fixed a live
+  stale-frame race the Wave-3 `cancels=` fix did not close — stream lock);
+  deployment guards + a CI `core-deps` job reproducing the HF install (found a
+  broken release-sync version step); print export with per-cell R/C labels,
+  `--alpha` fade and the calibrated lattice (app overlay too); latest-stack
+  upgrade (OpenCV 5 / numpy 2.5 / gradio 6.27, user policy) with a TrueType
+  text primitive; harness-derived 6 MP working-resolution cap (37.5 MP photo
+  2.3 s/3.0 GiB → 0.48 s/0.40 GiB). Gate held at 71 throughout. See Progress.
 - **5 — Grand review:** fresh-eyes multi-model review of the whole codebase.
 - **6 — Post-mortem & polish:** plan-vs-shipped, lessons learned, README/FEATURES.
 - **Merge (after 6) — keep a `legacy` branch (user note):** before merging
@@ -282,11 +314,15 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   segment→normalize tab accuracy on real pieces (no matching pipeline needed);
   `--freeze-baseline` to re-anchor after an accepted change (full clean runs
   only; meet-or-beat).
-- `pytest` — contract pins + the live functional gate (`-m e2e` subset).
+- `pytest` — contract pins + the live functional gate (`-m e2e` subset) +
+  the Playwright browser smoke (`-m browser`; needs `playwright install
+  chromium`) + deployment guards (`tests/test_deployment.py`).
 - `ruff format && ruff check`.
-- App smoke: `python -m wcmbot.app.main` (Wave 3 verified launch + real
-  single/batch solves through the callbacks); the Playwright browser smoke is
-  Wave 4's.
+- CI (`.github/workflows/test.yml`): the dev job (lock + extra dev, browser
+  smoke included) and `core-deps` — the HF Spaces install reproduced (py3.12,
+  unpinned `requirements.txt`, gradio == README `sdk_version`), running the
+  non-browser suite incl. the live gate. Dispatch on a branch with
+  `gh workflow run test.yml --ref <branch>`.
 
 ## Open risks
 
@@ -322,16 +358,31 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   no such floor.
 - Multipiece has headroom (25/25 + 26/28 vs floors 24); the difficult grid
   misses two (regions 24 and 15, above).
-- Per-piece runtime is **~0.8 s** (phase-5 pyramid; was ~5.4–6.2 s serial
-  pre-wave); a multipiece grid runs **~4–5 s** (was ~90–110 s). Note the
-  pyramid moved piece_2's flip point: it now also misses at 2 px jitter
-  (same rot-270 impostor; 4 px correct) — the razor tie wobbles either side
-  of the registration error, root cause unchanged. The app streams per-piece
-  results and reports elapsed time (Wave 3) — no silent spinning.
+- Per-piece runtime is **~0.6 s** mean on a dev laptop (p95 1.0 s; post-Wave-4
+  cap — photo *size* had dominated the tail: full-res segmentation of a
+  37.5 MP phone photo was 2.3 s + 3.0 GiB); a multipiece grid runs **~4–5 s**.
+  HF free tier is 2 vCPU: capping both the search pool and OpenCV threads at 2
+  on the laptop measured ~2× slower (median single ~1.2 s, 25-piece grid
+  ~11 s; the search scales ~linearly with threads). HF's cores are slower, so
+  treat those as lower bounds for the Space. The app streams
+  per-piece results, reports elapsed time and locks its controls while a
+  stream runs. (The piece_2 jitter wobble noted in Wave 2.5 is gone since the
+  Wave-2.6 calibration: 20/20 at 2 px and 4 px, re-checked in Wave 4.)
+- The 6 MP cap has a measured floor: at ≤ 2 MP crowded-grid *detection*
+  degrades (difficult grid 26 → 25 at 2 MP, → 0 at 1 MP). Very large
+  multipiece spreads are capped for detection only; crops are cut from the
+  full-res photo and capped per piece.
 - rembg/torch stayed out of the core deps in the Wave-3 packaging (optional
   extras; both import lazily at their config-selected call sites), so HF CPU
-  never imports them. Remaining Wave-4 check: a clean core-deps-only install
-  smoke.
+  never imports them — verified in Wave 4 (fresh-interpreter guard + a clean
+  core-deps install running the suite, now a CI job).
+- **Latest-stack policy (user, Wave 4):** dependencies track the latest
+  releases — `requirements.txt` stays unpinned and `uv.lock` is upgraded to
+  latest (`uv lock --upgrade`), so dev/CI and the Space resolve the same
+  versions. The cost is exposure to upstream behaviour changes between lock
+  refreshes: OpenCV 5 silently changed text rendering (Wave 4). The
+  `core-deps` CI job resolves fresh latest versions and is the tripwire;
+  refresh the lock and re-run the gate when it trips.
 - Multipiece `expected_tabs` are keyed by 1-based region index; the gate and
   `--tabs-only` use the same (cosmetic) ordering — if region ordering ever
   changes, those keys must be re-verified against the frozen crops.
@@ -678,8 +729,10 @@ contracts, plus the export CLI and the packaging rewrite:
 - *Review (correctness + inertia subagents) → all findings folded:* the
   confirmed **stale-frame race** (a solve stream outliving a mid-stream
   template/rotation change repainted old-frame placements over the reset)
-  fixed twice over — `cancels=` on the frame-change events AND
+  "fixed twice over" — `cancels=` on the frame-change events AND
   `render_outputs` pinning a session's views to its stored solved-in frame
+  (**superseded in Wave 4**: the browser smoke showed cooperative
+  cancellation still leaked a yield; replaced by the stream lock)
   (regression-tested); detection moved inside the solve error boundary;
   match-index clamping single-sourced as `MatchPayload.clamp_index`;
   `DIAGNOSTIC_KEYS`/`render_diagnostics` de-duplicated (the diagnostics panel
@@ -696,4 +749,110 @@ contracts, plus the export CLI and the packaging rewrite:
   updates in ~6 s. The one bug the smoke caught pre-review (first-yield
   IndexError in the batch summary) is regression-tested.
 - *Deferred to Wave 4 (per plan):* Playwright browser smoke; a core-deps-only
-  install check for HF CPU.
+  install check for HF CPU. (Both done — see Wave 4.)
+
+**Wave 4 — Verify & tune (DONE; gate 71 held at every step).** Verification
+found three real defects that no unit test could see, plus a stack upgrade (user
+policy) and one harness-derived tune:
+
+- *Browser smoke → live stale-frame race (the Wave-3 fix did not hold):*
+  `tests/test_browser.py` boots exactly what `main` boots
+  (`build_app`/`launch_kwargs`) and drives Chromium: page/ad/template load, a
+  gate single's frozen truth + `gr.render` candidate cycling + diagnostics,
+  the streamed 25-piece batch, and the stream lock. Its first run caught the
+  race Wave 3 declared "fixed twice over": Gradio cancellation is cooperative
+  — each generator step runs in a non-cancellable worker thread — so a
+  cancelled stream's in-flight yield landed ~0.5 s *after* the frame reset,
+  leaving an old-frame table stuck under the new rotation (any
+  session-rendering event near a stream's end had the same hazard). Fix: a
+  running stream owns its session — upload/solve/template/rotation/grid
+  controls lock for the stream's lifetime, candidate buttons render inert
+  until done, `cancels=` deleted (see the review folds below for the two
+  holes the first lock still had). Template/pair images lost the default "Image" chip that covered the
+  grid labels.
+- *Deployment guards → broken release sync:* `hfsync.yml` resolved the version
+  via `import wcmbot`, which since the rebuild pulls numpy/cv2 on a bare
+  runner — the next tag push would have failed before reaching HF. Now
+  `versioneer.get_version()`; `tests/test_deployment.py` runs the workflow's
+  exact command with the runtime deps import-blocked (negative control fails
+  the old command) and asserts the app boots + solves without importing
+  torch/rembg/onnxruntime. CI: `--extra dev` (not `--all-extras`, which
+  installed both onnxruntime flavours), `playwright install --with-deps`, and
+  the `core-deps` job (py3.12 + `requirements.txt` + gradio == README
+  `sdk_version`, non-browser suite incl. the live gate). The root `app.py`
+  shim was also launched from a clean core-deps venv (HTTP 200).
+- *Calibrated-lattice grids + print sheet (subagent, reviewed and merged):*
+  both the export and the app's numbered overlay drew a uniform rows×cols
+  split, not the matcher's lattice — up to 9 template px (≈4.1 mm/2.0 mm at
+  66 cm, ~20% of a cell) off; the export docstring's "sub-millimetre" claim
+  was wrong. `draw_grid_on_template(image, grid, style)` now draws
+  `PreparedTemplate.grid` (`GridRegistration.scaled` after resizing to print
+  resolution *first*, so text is crisp), sized in cell units with
+  `SCREEN_GRID_STYLE`/`PRINT_GRID_STYLE`. The export adds an `R<row>`/`C<col>`
+  label in every cell and `--alpha` template fade (default 0.5, chosen from
+  renders at 0.35–1.0: at 0.5 the picture never gets darker than mid-gray, so
+  the labels own the dark half of the range while the texture stays
+  matchable). `geometry.TEMPLATE_ROTATIONS = (0, 180)` single-sources the
+  rotation set; the CLI's leftover 90/270 choices are gone.
+- *Latest-stack upgrade (user: "use the latest versions rather than pinning
+  to old ones"):* the core-deps job exposed that the unpinned Space resolved
+  OpenCV 5 / numpy 2.5 while the lock (and every gate measurement) was on
+  4.11 / 1.26 — a first attempt pinned `requirements.txt` to the lock; the
+  user redirected to upgrading instead. `uv lock --upgrade` (OpenCV 5.0,
+  numpy 2.5.3, gradio 6.27 + `sdk_version`, torch 2.14, ruff 0.16): **gate
+  scores identical to 4 dp**. The casualty was text — OpenCV 5 ignores the
+  Hershey `putText` thickness, erasing the export's label halo and the app's
+  piece-number outlines — so every overlay now draws through `viz.draw_text`
+  on the TrueType API (ink-box placement because `getTextSize` returns the em
+  line box; digit-height sizing keeps the tuned fractions; dilated-mask halo;
+  cached glyph masks; semibold). Side win: pair headers render "—"/"°"
+  instead of "??"; sheets render in ~0.5 s. ruff 0.16's formatter forced a
+  lambda → `functools.partial` in the fine refine (scores identical). Local
+  gotcha: the upgrade's uninstall of `typer-slim` deleted files shared with
+  `typer` (gradio then fails to import) — `uv sync --reinstall-package typer`.
+- *Tune — 6 MP working-resolution cap:* profiling the HF target found photo
+  size, not the search, dominating the tail. `MatcherConfig.max_input_px`
+  (`imaging.limit_pixels` in `pipeline.piece_front_end`; multipiece detects
+  on a capped copy and maps regions back to full res; its unused mask return
+  was dropped). Selection rule fixed before looking: gate ≥ 71 + tabs 45/45;
+  no flips, thinnest margin unchanged, affected singles keep margin ≥ .02; of
+  those, the largest cap within 10% of the fastest. Sweep: 24–6 MP pass; 4/3
+  MP hold 71 but move piece_5 .0196 → .0195/.0194 (fails the rule as written —
+  noise, deliberately not amended); 2 MP 70; 1 MP 45 (crowded-grid detection
+  collapses). 37.5 MP solve: none 2.29 s/+3.0 GiB → 6 MP 0.48 s/+0.40 GiB
+  (4 MP would save only 0.11 s more). 6 MP passes 2/4 px jitter; singles mean
+  0.98 → 0.59 s. Anchor re-frozen (grass_piece_6 .2723 → .2503, margin
+  .152 → .120; the rest ≤ .0034 incl. the upgrade's 6th-decimal drift).
+- *Discoveries:* (1) async UI fixes need a live event loop to verify —
+  cooperative cancellation looked airtight in unit tests; (2) "deps pruned"
+  is not "deploy verified": two deployment breakages (sync step, OpenCV 5
+  text) only surfaced from a bare/unpinned install; (3) the drawn grid and the
+  matcher's lattice had silently diverged since Wave 2.6 — any future
+  lattice change must flow through `PreparedTemplate.grid` only; (4) phone
+  photos are 12–50 MP, the gate's biggest is 37.5 MP — input size, not
+  algorithmic cost, set the HF tail latency and memory.
+- *Review (correctness + inertia subagents) → all findings folded:*
+  correctness found two **live holes in the stream lock**, both reproduced in
+  a browser and now pinned by browser tests that fail without the fix:
+  (1) Gradio 6 skips `.then` after a failed step, so an upload its image
+  preprocessing can't decode left every control disabled until a reload —
+  the unlock now also hangs off `.failure`; (2) the previous session's
+  candidate buttons stayed live during a new solve — the lock step now clears
+  the session, and must be **queued**: a State written by a queue-free event
+  does not fire `gr.render` (measured with a DOM-observer ordering test). Also
+  folded: dependency **floors** (`opencv-python-headless>=5` — `draw_text`
+  needs OpenCV 5's FontFace, and an existing venv would keep 4.x;
+  `numpy>=2`, `gradio>=6.27`; requirements.txt mirrors pyproject, enforced by
+  a test); a front-end cap test (deleting the cap previously passed
+  everything, the anchor included); 0/180 enforced once at
+  `prepare_template` + registry load (90/270 branches and tests deleted);
+  `GridRegistration.scaled` fixed to the lattice's edge-coordinate convention
+  (the half-pixel term belonged to the other convention; ≤ 0.2 mm on print).
+  Inertia/duplication: the frame pin (+ `SolveSession.template_id/rotation`)
+  deleted as unreachable; `MultipieceRegion.scaled` is the one region-scaling
+  spelling (detection + overview); the glyph-mask `lru_cache` removed
+  (measured 2 ms/overlay saving) with typed `TextHalo`/`TextPlate` options on
+  `draw_text` (the overview's re-derived centring gone); one alpha validator,
+  `DEFAULT_DPI`, resize-policy via `imaging.resize`, unused viz parameters
+  dropped; `prepare_registered_template` replaces four spellings; stale docs
+  (lazy-import claim, speed figures, stage lists, CI step numbers) fixed.

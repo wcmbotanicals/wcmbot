@@ -87,6 +87,19 @@ class MultipieceRegion:
     contour: np.ndarray
     area: float
 
+    def scaled(self, sx: float, sy: float) -> MultipieceRegion:
+        """This region in an image resized by ``(sx, sy)`` (edge coordinates,
+        as the grid lattice: positions scale; the bbox is the enclosing box)."""
+        x, y, w, h = self.bbox
+        x0, y0 = int(np.floor(x * sx)), int(np.floor(y * sy))
+        x1, y1 = int(np.ceil((x + w) * sx)), int(np.ceil((y + h) * sy))
+        contour = np.rint(self.contour * np.array([sx, sy])).astype(np.int32)
+        return MultipieceRegion(
+            bbox=(x0, y0, max(1, x1 - x0), max(1, y1 - y0)),
+            contour=contour,
+            area=self.area * sx * sy,
+        )
+
 
 @dataclass(slots=True, eq=False, weakref_slot=True)
 class PreparedTemplate:
