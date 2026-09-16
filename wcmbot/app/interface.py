@@ -14,6 +14,7 @@ from functools import partial
 import gradio as gr
 
 from .. import __version__
+from ..geometry import TEMPLATE_ROTATIONS
 from . import ads, callbacks, views
 from .callbacks import AppRuntime
 from .state import SolveSession
@@ -26,12 +27,9 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
     """Assemble the app around a runtime (registry + config overrides)."""
     registry = runtime.registry
     initial_id = registry.default_template_id
-    initial_spec = registry.get(initial_id)
-    initial_rotation = initial_spec.default_rotation
-    _, _, initial_template = runtime.prepared(initial_id, initial_rotation)
-    initial_view = views.template_view(
-        initial_template.rgb, initial_spec, initial_rotation, SHOW_GRID_DEFAULT, None
-    )
+    initial_rotation = registry.get(initial_id).default_rotation
+    _, initial_template = runtime.prepared(initial_id, initial_rotation)
+    initial_view = views.template_view(initial_template, SHOW_GRID_DEFAULT, None)
 
     # Gradio 6: the theme is a launch() parameter — main.py passes it there.
     with gr.Blocks(title=f"🧩 WCMBot v{__version__}") as demo:
@@ -80,7 +78,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                     )
                     rotation_dd = gr.Dropdown(
                         label="Template rotation (degrees)",
-                        choices=list(callbacks.ROTATION_CHOICES),
+                        choices=list(TEMPLATE_ROTATIONS),
                         value=initial_rotation,
                         info=(
                             "Rotate the template to match how the physical "

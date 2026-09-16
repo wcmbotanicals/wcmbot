@@ -124,18 +124,24 @@ piece) and runs in accessible mode by default.
 ### Exporting template grids
 
 ```bash
-# Export at default DPI (150) with the template's default rotation
+# Export at default DPI (150), fade (--alpha 0.5) and the template's default rotation
 python -m wcmbot.cli.export_grid sample_puzzle
 
-# Custom DPI / rotation / output path
-python -m wcmbot.cli.export_grid grass_puzzle --dpi 300 --rotation 90 --output out.png
+# Custom DPI / template opacity / rotation (0 or 180) / output path
+python -m wcmbot.cli.export_grid grass_puzzle --dpi 300 --alpha 0.65 --rotation 180 --output out.png
 
 # List available templates
 python -m wcmbot.cli.export_grid --list
 ```
 
-The export is sized from the template's `export_width_cm` registry value and
-embeds the DPI in the PNG so it prints at true physical size.
+The sheet is a placement reference: every cell carries an `R<row>`/`C<col>`
+label (plus row/column numbers in the margin), drawn on the matcher's own
+calibrated grid, so a label names exactly the row/column the app reports for a
+piece in that cell. `--alpha` is the template opacity in (0, 1]: lower values
+fade the picture toward white so the lines and labels stand out (1 = unfaded).
+The export is sized from the template's `export_width_cm` registry value,
+drawn at the final print resolution (crisp text at any DPI), and embeds the
+DPI in the PNG so it prints at true physical size.
 
 ### HuggingFace Spaces
 

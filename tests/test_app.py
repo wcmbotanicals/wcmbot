@@ -8,14 +8,19 @@ checks the interface wiring without launching a server.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 from wcmbot.app import ads, callbacks, views
 from wcmbot.app.callbacks import AppRuntime
 from wcmbot.app.state import PieceSolve, SolveSession
-from wcmbot.payload import Match, MatchPayload
+from wcmbot.config import GridCalibration, build_matcher_config
+from wcmbot.geometry import register_grid
+from wcmbot.payload import Match, MatchPayload, PreparedTemplate
 from wcmbot.templates import load_template_registry
+from wcmbot.viz import draw_grid_on_template
 
 
 def _match(**kw) -> Match:
@@ -137,13 +142,15 @@ def test_diagnostics_only_in_single_mode():
 
 def test_template_view_draws_outlines_then_grid():
     session = _session(multipiece=True, n_pieces=1)
-    registry = load_template_registry()
-    spec = registry.get("grass_puzzle")
     base = np.zeros((80, 100, 3), np.uint8)
-    no_grid = views.template_view(base, spec, 0, False, session)
+    template = PreparedTemplate(
+        rgb=base, grid=register_grid(base.shape[:2], build_matcher_config())
+    )
+    no_grid = views.template_view(template, False, session)
     assert no_grid.shape == base.shape
     assert no_grid.sum() > 0  # outline drawn
-    with_grid = views.template_view(base, spec, 0, True, session)
+    assert base.sum() == 0  # ...on a copy
+    with_grid = views.template_view(template, True, session)
     assert with_grid.shape[0] > base.shape[0]  # margin canvas added
 
 
@@ -154,17 +161,23 @@ def runtime() -> AppRuntime:
 
 
 def test_runtime_prepared_is_cached(runtime):
-    spec, cfg, template = runtime.prepared("grass_puzzle", 0)
-    spec2, cfg2, template2 = runtime.prepared("grass_puzzle", 0)
+    cfg, template = runtime.prepared("grass_puzzle", 0)
+    cfg2, template2 = runtime.prepared("grass_puzzle", 0)
     assert template is template2 and cfg is cfg2
-    _, _, rotated = runtime.prepared("grass_puzzle", 180)
+    _, rotated = runtime.prepared("grass_puzzle", 180)
     assert rotated is not template
 
 
-def test_rotation_choices_are_half_turns_only():
-    # register_grid never transposes, so quarter turns would desynchronize the
-    # matcher's lattice from the displayed grid — 0/180 for every template.
-    assert callbacks.ROTATION_CHOICES == (0, 180)
+def test_template_view_grid_is_the_prepared_calibrated_lattice(runtime):
+    # The overlay must number the cells the matcher reports (row, col) in: the
+    # prepared template's calibrated, rotation-mapped lattice — not a uniform
+    # rows x cols split of the image (up to ~9 template px off at the edges).
+    cfg, template = runtime.prepared("sample_puzzle", 180)
+    view = views.template_view(template, True, None)
+    assert np.array_equal(view, draw_grid_on_template(template.rgb, template.grid))
+    uniform = register_grid(template.shape, replace(cfg, calibration=GridCalibration()))
+    assert uniform != template.grid
+    assert not np.array_equal(view, draw_grid_on_template(template.rgb, uniform))
 
 
 def test_render_outputs_pins_session_to_its_solved_frame(runtime):

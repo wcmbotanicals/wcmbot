@@ -50,12 +50,19 @@ Full architecture and measurement history live in `reimplementation_plan.md`.
 ### 3. Template grid export
 
 `python -m wcmbot.cli.export_grid` renders a template with its grid overlay to
-a print-ready PNG:
+a print-ready PNG to lay pieces on:
 
-- DPI-configurable (default 150), embedded in the PNG (`pHYs` chunk) so it
-  prints at true physical size from the registry's `export_width_cm`
-- Rotation support (0/90/180/270) and custom output paths; `--list` shows the
-  registered templates
+- An `R<row>`/`C<col>` label in every cell (dark text with a light halo,
+  legible on any template) plus row/column numbers in the margin
+- Lines and labels follow the matcher's calibrated grid (the same lattice the
+  app's overlay and reported row/column use), not a uniform split of the image
+- Template fade toward white: `--alpha` = template opacity in (0, 1],
+  default 0.5 (1 = unfaded)
+- DPI-configurable (default 150), drawn at final print resolution and embedded
+  in the PNG (`pHYs` chunk) so it prints crisp at true physical size from the
+  registry's `export_width_cm`
+- Rotation 0/180 (the matching grid does not transpose) and custom output
+  paths; `--list` shows the registered templates
 
 ### 4. Correctness gate
 

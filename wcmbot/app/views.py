@@ -12,8 +12,7 @@ import textwrap
 
 import numpy as np
 
-from ..payload import format_match_summary
-from ..templates import TemplateSpec
+from ..payload import PreparedTemplate, format_match_summary
 from ..viz import (
     DIAGNOSTIC_KEYS,
     PIECE_COLORS,
@@ -64,18 +63,17 @@ PROMPT_DETAILS = "Run the matcher to view match details."
 
 
 def template_view(
-    template_rgb: np.ndarray,
-    spec: TemplateSpec,
-    rotation: int,
+    template: PreparedTemplate,
     show_grid: bool,
     session: SolveSession | None,
 ) -> np.ndarray:
     """The main template image: every solved piece's current-candidate outline
-    (numbered in batch mode), then the optional grid overlay. Outlines are drawn
-    *before* the grid margin expansion, which translates content uniformly — no
-    coordinate bookkeeping (the legacy app hand-adjusted every tl/br/center by
-    the margin)."""
-    canvas = template_rgb.copy()
+    (numbered in batch mode), then the optional grid overlay — the prepared
+    template's own calibrated lattice, i.e. the cells the matcher reports
+    (row, col) in. Outlines are drawn *before* the grid margin expansion, which
+    translates content uniformly — no coordinate bookkeeping (the legacy app
+    hand-adjusted every tl/br/center by the margin)."""
+    canvas = template.rgb.copy()
     if session is not None:
         label_pieces = session.multipiece or len(session.pieces) > 1
         for piece in session.solved_pieces:
@@ -86,7 +84,7 @@ def template_view(
                 label=str(piece.index) if label_pieces else None,
             )
     if show_grid:
-        canvas = draw_grid_on_template(canvas, spec.rows, spec.cols, rotation=rotation)
+        canvas = draw_grid_on_template(canvas, template.grid)
     return canvas
 
 

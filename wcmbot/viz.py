@@ -1,9 +1,15 @@
 """Visualization primitives + view assembly (NumPy/OpenCV only, UI-agnostic).
 
-**Wave-1 (agent C) + Wave-3 (app views).** The fiddly geometry (grid-overlay
-label placement, multipiece overview) is ported from ``old/wcmbot/viz.py`` —
-*reuse the math, retype the code* — adapted to the typed
-:class:`~wcmbot.payload.Match` / :class:`~wcmbot.payload.MultipieceRegion`.
+**Wave-1 (agent C) + Wave-3 (app views).** The multipiece-overview geometry is
+ported from ``old/wcmbot/viz.py`` — *reuse the math, retype the code* — adapted
+to the typed :class:`~wcmbot.payload.Match` /
+:class:`~wcmbot.payload.MultipieceRegion`.
+
+:func:`draw_grid_on_template` is the ONE grid-drawing owner (app overlay and
+print export): it draws the matcher's calibrated
+:class:`~wcmbot.geometry.GridRegistration` lattice — never a uniform split of
+the image — sized in cell-pitch units so it renders identically at template
+and at print resolution.
 
 Placement rendering is **outline-only** (user directive, Wave 2.6): a match is
 confirmed by showing the piece *rotated to its matched orientation* beside a
@@ -25,23 +31,87 @@ rotation is reused from ``imaging`` rather than re-spelled. Colours are **RGB**
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import cv2
 import numpy as np
 
-from .imaging import bgr_to_rgb, rgb_to_bgr, rotate_quadrant
+from .geometry import GridRegistration
+from .imaging import bgr_to_rgb, rotate_quadrant
 from .payload import Match, MatchPayload, MultipieceRegion
 
 # --- presentation constants (named, single-sourced; not MatcherConfig) ------ #
-DEFAULT_GRID_MARGIN = 40
-GRID_CANVAS_BG = 245  # light-gray surround behind the labels
-GRID_LINE_COLOR = (255, 255, 255)
-GRID_LINE_THICKNESS = 2
-GRID_LABEL_COLOR = (0, 0, 0)
 GRID_FONT = cv2.FONT_HERSHEY_SIMPLEX
-GRID_FONT_SCALE = 0.8
-GRID_FONT_THICKNESS = 2
-GRID_DASH_LENGTH = 10
-GRID_GAP_LENGTH = 10
+# Label text for match outlines (piece indices) — fixed pixel size, drawn at
+# template resolution.
+MATCH_LABEL_FONT_SCALE = 0.8
+MATCH_LABEL_FONT_THICKNESS = 2
+
+# Grid overlay geometry is sized in units of the lattice's on-image cell pitch
+# (the smaller cell side unless noted), so one overlay looks the same at
+# template resolution (the app) and at print resolution (the export, drawn
+# after upscaling to its DPI — never drawn small and upscaled, which blurs the
+# text).
+GRID_MARGIN_FRAC = 1.0  # label margin around the image
+# Outside row/col number height, per unit of the COLUMN pitch (what spaces the
+# top/bottom numbers): a 2-digit number spans ~3/4 of a column, leaving a clear
+# gap between neighbours (0.44 crowded them), and the app's numbers stay close
+# to their long-standing 17.6 px (15/17 px on grass/sample, whose cells are
+# 40 x 35 / 45 x 45 px there — sizing by the smaller side shrank grass's to 13).
+GRID_MARGIN_LABEL_FRAC = 0.38
+GRID_LABEL_COLOR = (0, 0, 0)
+GRID_LABEL_STROKE_FRAC = 0.11  # Hershey stroke width / text height
+# Per-cell "R<row>" over "C<col>" labels (print export): sized so a 3-glyph
+# line ("R28") spans ~half a cell, leaving the picture around it visible.
+CELL_LABEL_FRAC = 0.2  # text height per line
+CELL_LABEL_LINE_GAP_FRAC = 0.35  # gap between the two lines / text height
+# A thin light halo keeps dark text legible on any texture (busy grass, the
+# maze print) without a backing plate hiding the picture; thicker halos fill
+# the glyph counters and read as blobs.
+CELL_LABEL_HALO_COLOR = (255, 255, 255)
+CELL_LABEL_HALO_FRAC = 0.08  # halo width per side / text height
+# Hershey glyph cap height at font scale 1.0 — the scale -> pixel-height unit.
+_FONT_UNIT_HEIGHT = cv2.getTextSize("0", GRID_FONT, 1.0, 1)[0][1]
+
+
+@dataclass(frozen=True, slots=True)
+class GridStyle:
+    """What differs between the on-screen and the printed grid overlay (all
+    sizes are fractions of the cell pitch; see :func:`draw_grid_on_template`)."""
+
+    canvas_bg: int  # gray level of the label margin
+    line_color: tuple[int, int, int]
+    line_frac: float  # line thickness
+    dash_frac: float  # dash (= gap) length; 0 draws solid lines
+    cell_labels: bool  # "R<row>"/"C<col>" in every cell
+
+
+GRID_CANVAS_BG = 245  # light-gray surround behind the app's labels
+# The app overlay: white dashed lines over the unfaded template, numbers in the
+# margin only (the look the app has always had).
+SCREEN_GRID_STYLE = GridStyle(
+    canvas_bg=GRID_CANVAS_BG,
+    line_color=(255, 255, 255),
+    line_frac=0.05,
+    dash_frac=0.25,
+    cell_labels=False,
+)
+# The print export: thin solid dark lines on white paper plus a label in every
+# cell, over a template faded by PRINT_TEMPLATE_ALPHA.
+PRINT_GRID_STYLE = GridStyle(
+    canvas_bg=255,
+    line_color=(60, 60, 60),
+    line_frac=0.022,  # ~0.35 mm at any DPI
+    dash_frac=0.0,
+    cell_labels=True,
+)
+# Default template opacity of the print export (``--alpha``), chosen from real
+# renders of both templates at 0.35/0.5/0.65/0.8/1.0: at 0.5 the faded picture
+# never gets darker than mid-gray, so the black labels and dark lines own the
+# whole dark half of the tonal range, while the picture keeps half its contrast
+# (grass shading and the maze print stay easy to match by eye). At 0.65+ the
+# lines sink into dark grass; at 0.35 the grass texture washes out.
+PRINT_TEMPLATE_ALPHA = 0.5
 
 # Per-piece colour cycle (RGB) shared by the multipiece overview, the template
 # outlines and the app's results table — one palette, one owner.
@@ -78,94 +148,147 @@ LABEL_STRIP_FONT_SCALE = 0.6
 LABEL_STRIP_MARGIN = (8, 9)  # (left, baseline-from-bottom) text inset
 
 
+def _cell_pitch(grid: GridRegistration) -> float:
+    """The grid overlay's size unit: the smaller on-image cell side (px)."""
+    return min(grid.cell_w, grid.cell_h)
+
+
+def grid_margin(grid: GridRegistration) -> int:
+    """The label margin (px) :func:`draw_grid_on_template` adds on every side
+    of an image carrying ``grid``."""
+    return round(GRID_MARGIN_FRAC * _cell_pitch(grid))
+
+
+def fade_toward_white(image_rgb: np.ndarray, alpha: float) -> np.ndarray:
+    """``alpha·image + (1 − alpha)·white`` — the print export's template fade
+    (``alpha`` = template opacity in (0, 1]; 1 returns the image unchanged)."""
+    if not 0.0 < alpha <= 1.0:
+        raise ValueError(f"alpha must be in (0, 1], got {alpha}")
+    return cv2.convertScaleAbs(image_rgb, alpha=alpha, beta=255.0 * (1.0 - alpha))
+
+
+def _put_centered_text(
+    canvas: np.ndarray,
+    text: str,
+    center: tuple[float, float],
+    height: float,
+    *,
+    halo: bool = False,
+) -> None:
+    """Draw ``text`` with its glyph box centred on ``center`` at a cap height
+    of ``height`` px (stroke width scales with it); ``halo`` strokes a light
+    outline underneath first."""
+    scale = height / _FONT_UNIT_HEIGHT
+    thickness = max(1, round(GRID_LABEL_STROKE_FRAC * height))
+    (tw, th), _ = cv2.getTextSize(text, GRID_FONT, scale, thickness)
+    org = (round(center[0] - tw / 2), round(center[1] + th / 2))
+    if halo:
+        halo_px = max(1, round(CELL_LABEL_HALO_FRAC * height))
+        cv2.putText(
+            canvas,
+            text,
+            org,
+            GRID_FONT,
+            scale,
+            CELL_LABEL_HALO_COLOR,
+            thickness + 2 * halo_px,
+            cv2.LINE_AA,
+        )
+    cv2.putText(
+        canvas, text, org, GRID_FONT, scale, GRID_LABEL_COLOR, thickness, cv2.LINE_AA
+    )
+
+
+def _draw_axis_line(
+    canvas: np.ndarray,
+    start: tuple[int, int],
+    stop: tuple[int, int],
+    color: tuple[int, int, int],
+    thickness: int,
+    dash: int,
+) -> None:
+    """A horizontal or vertical line from ``start`` to ``stop`` — solid when
+    ``dash`` is 0, else ``dash``-px dashes separated by equal gaps."""
+    if dash <= 0:
+        cv2.line(canvas, start, stop, color, thickness, cv2.LINE_AA)
+        return
+    (x0, y0), (x1, y1) = start, stop
+    dx, dy = int(x1 > x0), int(y1 > y0)
+    length = max(x1 - x0, y1 - y0)
+    for s in range(0, length, 2 * dash):
+        e = min(s + dash, length)
+        cv2.line(
+            canvas,
+            (x0 + dx * s, y0 + dy * s),
+            (x0 + dx * e, y0 + dy * e),
+            color,
+            thickness,
+            cv2.LINE_AA,
+        )
+
+
 def draw_grid_on_template(
     image_rgb: np.ndarray,
-    rows: int,
-    cols: int,
+    grid: GridRegistration,
     *,
-    rotation: int = 0,
-    margin: int = DEFAULT_GRID_MARGIN,
+    style: GridStyle = SCREEN_GRID_STYLE,
 ) -> np.ndarray:
-    """Dotted grid overlay with row/col labels outside the image edges (RGB in,
-    RGB out). ``rotation`` of 90/270 swaps the row/col counts so labels match the
-    displayed orientation.
+    """Draw ``grid``'s cell boundaries over ``image_rgb`` with row/col numbers
+    in a margin around it (and, for :data:`PRINT_GRID_STYLE`, an
+    ``R<row>``/``C<col>`` label in every cell). RGB in, RGB out.
 
-    The whole input image is translated by ``+margin`` onto the label canvas, so
-    content drawn on ``image_rgb`` *before* this call (match outlines) stays
-    aligned without any coordinate bookkeeping."""
-    if rotation in (90, 270):
-        rows, cols = cols, rows
+    ``grid`` is the lattice **in ``image_rgb``'s pixel frame** — the matcher's
+    own (``PreparedTemplate.grid``, or :meth:`GridRegistration.scaled` for a
+    resized copy) — so lines and numbers sit on exactly the cells the matcher
+    reports ``(row, col)`` in: die-cut calibration included, row 1 at the top
+    of the displayed (rotated) image. Never a uniform extent/count split: the
+    calibrated lattice differs from it by up to ~20% of a cell at the edges.
 
+    Every size is a fraction of the cell pitch, so the overlay looks the same
+    at any resolution. The whole input image is translated by
+    :func:`grid_margin` onto the label canvas, so content drawn on
+    ``image_rgb`` *before* this call (match outlines) stays aligned without
+    any coordinate bookkeeping."""
     h, w = image_rgb.shape[:2]
-    expanded = np.full(
-        (h + 2 * margin, w + 2 * margin, 3), GRID_CANVAS_BG, dtype=np.uint8
-    )
-    expanded[margin : margin + h, margin : margin + w] = image_rgb
-    canvas = rgb_to_bgr(expanded)
+    pitch = _cell_pitch(grid)
+    margin = grid_margin(grid)
+    canvas = np.full((h + 2 * margin, w + 2 * margin, 3), style.canvas_bg, np.uint8)
+    canvas[margin : margin + h, margin : margin + w] = image_rgb
 
-    cell_w = w / cols
-    cell_h = h / rows
-    step = GRID_DASH_LENGTH + GRID_GAP_LENGTH
+    # Boundaries in canvas px, clamped onto the image: a calibrated lattice can
+    # overhang an image edge by a fraction of a pixel.
+    xs = (np.clip(np.rint(grid.col_edges_x()), 0, w - 1).astype(int) + margin).tolist()
+    ys = (np.clip(np.rint(grid.row_edges_y()), 0, h - 1).astype(int) + margin).tolist()
+    color = style.line_color
+    thickness = max(1, round(style.line_frac * pitch))
+    dash = round(style.dash_frac * pitch)
+    for x in xs:
+        _draw_axis_line(canvas, (x, ys[0]), (x, ys[-1]), color, thickness, dash)
+    for y in ys:
+        _draw_axis_line(canvas, (xs[0], y), (xs[-1], y), color, thickness, dash)
 
-    for col_idx in range(cols + 1):
-        x = margin + int(col_idx * cell_w)
-        for y in range(margin, margin + h, step):
-            cv2.line(
-                canvas,
-                (x, y),
-                (x, min(y + GRID_DASH_LENGTH, margin + h)),
-                GRID_LINE_COLOR,
-                GRID_LINE_THICKNESS,
-                cv2.LINE_AA,
-            )
-    for row_idx in range(rows + 1):
-        y = margin + int(row_idx * cell_h)
-        for x in range(margin, margin + w, step):
-            cv2.line(
-                canvas,
-                (x, y),
-                (min(x + GRID_DASH_LENGTH, margin + w), y),
-                GRID_LINE_COLOR,
-                GRID_LINE_THICKNESS,
-                cv2.LINE_AA,
-            )
+    col_xs = (grid.col_center_x(np.arange(1, grid.cols + 1)) + margin).tolist()
+    row_ys = (grid.row_center_y(np.arange(1, grid.rows + 1)) + margin).tolist()
+    number_h = GRID_MARGIN_LABEL_FRAC * grid.cell_w
+    for row, cy in enumerate(row_ys, start=1):
+        for cx in (margin / 2, margin + w + margin / 2):
+            _put_centered_text(canvas, str(row), (cx, cy), number_h)
+    for col, cx in enumerate(col_xs, start=1):
+        for cy in (margin / 2, margin + h + margin / 2):
+            _put_centered_text(canvas, str(col), (cx, cy), number_h)
 
-    for row_idx in range(rows):
-        y = margin + int((row_idx + 0.5) * cell_h)
-        label = str(row_idx + 1)
-        (tw, th), _ = cv2.getTextSize(
-            label, GRID_FONT, GRID_FONT_SCALE, GRID_FONT_THICKNESS
-        )
-        for lx in (margin // 2 - tw // 2, margin + w + margin // 2 - tw // 2):
-            cv2.putText(
-                canvas,
-                label,
-                (lx, y + th // 2),
-                GRID_FONT,
-                GRID_FONT_SCALE,
-                GRID_LABEL_COLOR,
-                GRID_FONT_THICKNESS,
-                cv2.LINE_AA,
-            )
-    for col_idx in range(cols):
-        x = margin + int((col_idx + 0.5) * cell_w)
-        label = str(col_idx + 1)
-        (tw, th), _ = cv2.getTextSize(
-            label, GRID_FONT, GRID_FONT_SCALE, GRID_FONT_THICKNESS
-        )
-        for ly in (margin // 2 + th // 2, margin + h + margin // 2 + th // 2):
-            cv2.putText(
-                canvas,
-                label,
-                (x - tw // 2, ly),
-                GRID_FONT,
-                GRID_FONT_SCALE,
-                GRID_LABEL_COLOR,
-                GRID_FONT_THICKNESS,
-                cv2.LINE_AA,
-            )
-
-    return bgr_to_rgb(canvas)
+    if style.cell_labels:
+        label_h = CELL_LABEL_FRAC * pitch
+        offset = 0.5 * label_h * (1.0 + CELL_LABEL_LINE_GAP_FRAC)
+        for row, cy in enumerate(row_ys, start=1):
+            for col, cx in enumerate(col_xs, start=1):
+                _put_centered_text(
+                    canvas, f"R{row}", (cx, cy - offset), label_h, halo=True
+                )
+                _put_centered_text(
+                    canvas, f"C{col}", (cx, cy + offset), label_h, halo=True
+                )
+    return canvas
 
 
 # --------------------------------------------------------------------------- #
@@ -208,7 +331,7 @@ def draw_match_outline(
         return
     cx = int(match.center[0]) + shift[0]
     cy = int(match.center[1]) + shift[1]
-    font_scale, font_thickness = GRID_FONT_SCALE, GRID_FONT_THICKNESS
+    font_scale, font_thickness = MATCH_LABEL_FONT_SCALE, MATCH_LABEL_FONT_THICKNESS
     (tw, th), _ = cv2.getTextSize(label, GRID_FONT, font_scale, font_thickness)
     org = (int(cx - tw / 2), int(cy + th / 2))
     cv2.putText(

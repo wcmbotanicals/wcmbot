@@ -14,18 +14,28 @@ one grid cell). ``crop_*`` is NOT consumed here.
 This module is the single owner of px<->cell math: the scalar accessors
 (``px_to_cell``/``cell_center``) and the vectorized ones
 (``col_of_x``/``row_of_y``/``col_center_x``/``row_center_y``, used by the
-search's proximity lattice) share one formula by construction.
+search's proximity lattice; ``col_edges_x``/``row_edges_y``, used by the drawn
+grid) share one formula by construction. The drawn grid (app overlay, print
+export) is this same calibrated lattice — never a uniform extent/count split.
 
 No grandfathered constants: any tolerance/weight is re-derived or harness-chosen.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from .config import GridCalibration, MatcherConfig
+
+# The template rotations every consumer offers (app dropdown, export CLI) —
+# half turns only: :func:`register_grid` never transposes the grid (cols stay
+# on the x-axis), so at 90/270 the matcher's lattice and any drawn/numbered
+# grid would contradict each other on a non-square grid, and
+# :func:`rotate_calibration` raises for fitted calibrations there for the same
+# reason. A quarter-turned physical layout is handled by turning the *photo*.
+TEMPLATE_ROTATIONS: tuple[int, ...] = (0, 180)
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +67,33 @@ class GridRegistration:
     def row_center_y(self, rows: np.ndarray) -> np.ndarray:
         """Vectorized 1-indexed row -> y pixel centre."""
         return self.origin_y + (rows - 0.5) * self.cell_h
+
+    def col_edges_x(self) -> np.ndarray:
+        """The ``cols + 1`` column-boundary x positions, left to right (edge
+        ``k`` separates columns ``k`` and ``k + 1``; the first/last bound the
+        lattice)."""
+        return self.origin_x + np.arange(self.cols + 1, dtype=np.float64) * self.cell_w
+
+    def row_edges_y(self) -> np.ndarray:
+        """The ``rows + 1`` row-boundary y positions, top to bottom."""
+        return self.origin_y + np.arange(self.rows + 1, dtype=np.float64) * self.cell_h
+
+    def scaled(self, sx: float, sy: float) -> GridRegistration:
+        """This lattice on the image ``cv2.resize``-d by ``(sx, sy)`` (e.g. the
+        print export's template upscaled to its DPI), so a drawing made on the
+        resized image lands on the same physical cells.
+
+        Coordinates here are pixel-index positions (pixel ``i``'s centre is
+        ``i`` — the frame ``px_to_cell`` is evaluated in), and ``cv2.resize``
+        aligns pixel centres, so ``x' = (x + 0.5)·sx − 0.5``: pitch scales,
+        the origin picks up the half-pixel term."""
+        return replace(
+            self,
+            cell_w=self.cell_w * sx,
+            cell_h=self.cell_h * sy,
+            origin_x=(self.origin_x + 0.5) * sx - 0.5,
+            origin_y=(self.origin_y + 0.5) * sy - 0.5,
+        )
 
     # -- scalar accessors (delegate to the vectorized formula) -- #
     def cell_center(self, row: int, col: int) -> tuple[float, float]:

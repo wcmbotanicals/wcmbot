@@ -3,16 +3,26 @@ shapes, shape/effect checks."""
 
 from __future__ import annotations
 
+import cv2
 import numpy as np
+import pytest
 
+from wcmbot.geometry import GridRegistration
+from wcmbot.imaging import load_bgr
 from wcmbot.payload import Match, MatchPayload, MultipieceRegion
+from wcmbot.templates import load_template_registry
 from wcmbot.viz import (
-    DEFAULT_GRID_MARGIN,
+    GRID_FONT,
+    GRID_LABEL_COLOR,
     LABEL_STRIP_HEIGHT,
     PAIR_TILE_HEIGHT,
+    PRINT_GRID_STYLE,
+    SCREEN_GRID_STYLE,
     build_multipiece_overview,
     draw_grid_on_template,
     draw_match_outline,
+    fade_toward_white,
+    grid_margin,
     label_image,
     match_region_zoom,
     render_placement_pair,
@@ -54,22 +64,116 @@ def _payload(n_matches: int = 2) -> MatchPayload:
     )
 
 
-def test_draw_grid_expands_by_margin():
-    img = np.zeros((100, 120, 3), np.uint8)
-    out = draw_grid_on_template(img, 28, 36)
-    assert out.shape == (
-        100 + 2 * DEFAULT_GRID_MARGIN,
-        120 + 2 * DEFAULT_GRID_MARGIN,
-        3,
-    )
+# A calibrated 4x3 lattice (origin offset, pitch != extent/count) inside a
+# 900x700 image. The uniform split would put the first interior boundaries at
+# x=225 / y=233; the lattice has them at x=260 / y=250 — far enough apart that
+# a line on one never inks the other, with cells big enough that the print
+# style's per-cell labels stay clear of both.
+_LATTICE = GridRegistration(
+    cols=4, rows=3, cell_w=200.0, cell_h=200.0, origin_x=60.0, origin_y=50.0
+)
+_IMG_W, _IMG_H = 900, 700
+_BG = 128
+
+
+def _gray_image() -> np.ndarray:
+    return np.full((_IMG_H, _IMG_W, 3), _BG, np.uint8)
+
+
+def _ink(canvas: np.ndarray) -> np.ndarray:
+    """Pixels the overlay visibly changed on the mid-gray image."""
+    return np.abs(canvas.astype(np.int16).mean(axis=2) - _BG) > 40
+
+
+def test_draw_grid_expands_by_pitch_margin():
+    m = grid_margin(_LATTICE)
+    out = draw_grid_on_template(_gray_image(), _LATTICE)
+    assert m > 0
+    assert out.shape == (_IMG_H + 2 * m, _IMG_W + 2 * m, 3)
     assert out.dtype == np.uint8
+    assert (out[m + 100, m + 100] == _BG).all()  # image translated by the margin
 
 
-def test_draw_grid_rotation_keeps_canvas_size():
-    img = np.zeros((100, 120, 3), np.uint8)
-    out0 = draw_grid_on_template(img, 28, 36, rotation=0)
-    out90 = draw_grid_on_template(img, 28, 36, rotation=90)
-    assert out0.shape == out90.shape  # rotation swaps label counts, not the canvas
+@pytest.mark.parametrize("style", [SCREEN_GRID_STYLE, PRINT_GRID_STYLE])
+def test_draw_grid_lines_sit_on_calibrated_lattice_not_uniform_grid(style):
+    m = grid_margin(_LATTICE)
+    ink = _ink(draw_grid_on_template(_gray_image(), _LATTICE, style=style))
+    x_edges = _LATTICE.col_edges_x()
+    y_edges = _LATTICE.row_edges_y()
+    y_span = slice(m + int(y_edges[0]), m + int(y_edges[-1]))
+    x_span = slice(m + int(x_edges[0]), m + int(x_edges[-1]))
+    uniform_x, uniform_y = _IMG_W // 4, _IMG_H // 3  # 225, 233
+
+    # col 1|2 boundary: inked along the calibrated x only (dashed screen lines
+    # ink ~half the span; line crossings add a little ink anywhere)
+    assert ink[y_span, m + int(x_edges[1])].mean() > 0.4
+    assert ink[y_span, m + uniform_x].mean() < 0.15
+    # row 1|2 boundary: same on the y-axis
+    assert ink[m + int(y_edges[1]), x_span].mean() > 0.4
+    assert ink[m + uniform_y, x_span].mean() < 0.15
+
+
+def test_print_labels_name_the_row_and_col_of_the_cell_they_sit_in(monkeypatch):
+    # Record the text calls instead of rasterizing: every cell must carry an
+    # "R<row>" over a "C<col>" label, centred on the lattice's cell centre, whose
+    # whole glyph box lies inside the cell the lattice's px_to_cell maps it to —
+    # the (row, col) the matcher reports.
+    calls: list[tuple[str, tuple[int, int], float, int]] = []
+
+    def record(img, text, org, font, scale, color, thickness, line_type):
+        if tuple(color) == GRID_LABEL_COLOR:  # skip the halo underlay pass
+            calls.append((text, org, scale, thickness))
+
+    monkeypatch.setattr(cv2, "putText", record)
+    draw_grid_on_template(_gray_image(), _LATTICE, style=PRINT_GRID_STYLE)
+    m = grid_margin(_LATTICE)
+
+    labelled: dict[str, set[tuple[int, int]]] = {"R": set(), "C": set()}
+    for text, (ox, oy), scale, thickness in calls:
+        if text[0] not in labelled:
+            continue  # the margin numbers
+        (tw, th), _ = cv2.getTextSize(text, GRID_FONT, scale, thickness)
+        cell = _LATTICE.px_to_cell(ox - m, oy - m)  # glyph box bottom-left
+        assert _LATTICE.px_to_cell(ox + tw - m, oy - th - m) == cell  # top-right
+        assert int(text[1:]) == (cell[0] if text[0] == "R" else cell[1])
+        cx, cy = _LATTICE.cell_center(*cell)
+        assert abs(ox + tw / 2 - m - cx) <= 1.0  # horizontally centred
+        above = oy - th / 2 - m < cy
+        assert above == (text[0] == "R")  # row line on top, col line below
+        labelled[text[0]].add(cell)
+    every_cell = {(r, c) for r in range(1, 4) for c in range(1, 5)}
+    assert labelled["R"] == every_cell
+    assert labelled["C"] == every_cell
+
+
+def test_cell_labels_are_print_only_and_legible():
+    m = grid_margin(_LATTICE)
+    x, y = _LATTICE.cell_center(2, 3)
+    patch = (
+        slice(m + int(y) - 40, m + int(y) + 40),
+        slice(m + int(x) - 40, m + int(x) + 40),
+    )
+    printed = draw_grid_on_template(_gray_image(), _LATTICE, style=PRINT_GRID_STYLE)
+    assert (printed[patch].max(axis=2) < 40).any()  # dark glyphs...
+    assert (printed[patch].min(axis=2) > 230).any()  # ...on a light halo
+    screen = draw_grid_on_template(_gray_image(), _LATTICE, style=SCREEN_GRID_STYLE)
+    assert (screen[patch] == _BG).all()  # the app overlay keeps cells clear
+
+
+def test_fade_toward_white_lightens_real_template():
+    spec = load_template_registry().get("grass_puzzle")
+    template = load_bgr(str(spec.template_path))
+    assert np.array_equal(fade_toward_white(template, 1.0), template)
+    means = [float(fade_toward_white(template, a).mean()) for a in (1.0, 0.65, 0.35)]
+    assert means[0] < means[1] < means[2]
+    # nothing in the faded picture is darker than (1 - alpha) * white
+    assert fade_toward_white(template, 0.5).min() >= 127
+
+
+@pytest.mark.parametrize("alpha", [0.0, -0.1, 1.01, float("nan")])
+def test_fade_toward_white_rejects_out_of_range_alpha(alpha):
+    with pytest.raises(ValueError, match="alpha"):
+        fade_toward_white(np.zeros((4, 4, 3), np.uint8), alpha)
 
 
 def test_stack_images_vertical():

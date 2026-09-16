@@ -6,7 +6,12 @@ import numpy as np
 import pytest
 
 from wcmbot.config import GridCalibration, build_matcher_config
-from wcmbot.geometry import core_side_to_scale, register_grid, rotate_calibration
+from wcmbot.geometry import (
+    TEMPLATE_ROTATIONS,
+    core_side_to_scale,
+    register_grid,
+    rotate_calibration,
+)
 
 
 def _reg(h: int = 280, w: int = 360, cols: int = 36, rows: int = 28):
@@ -157,3 +162,58 @@ def test_vectorized_grid_accessors_match_scalar():
     rows = np.arange(1, reg.rows + 1)
     assert reg.col_center_x(cols)[17] == pytest.approx(reg.cell_center(1, 18)[0])
     assert reg.row_center_y(rows)[13] == pytest.approx(reg.cell_center(14, 1)[1])
+
+
+def _calibrated_reg():
+    cfg = build_matcher_config(
+        {
+            "grid_cal_offset_x": 3.0,
+            "grid_cal_offset_y": -2.0,
+            "grid_cal_pitch_x": 0.97,
+            "grid_cal_pitch_y": 1.02,
+        }
+    )
+    return register_grid((280, 360), cfg)
+
+
+def test_grid_edges_bound_the_calibrated_cells():
+    # the drawn grid's boundaries are the matcher's cell boundaries: centres sit
+    # midway between consecutive edges, and px_to_cell flips exactly at them.
+    reg = _calibrated_reg()
+    xe, ye = reg.col_edges_x(), reg.row_edges_y()
+    assert (len(xe), len(ye)) == (reg.cols + 1, reg.rows + 1)
+    assert (xe[0], ye[0]) == pytest.approx((reg.origin_x, reg.origin_y))
+    np.testing.assert_allclose(
+        (xe[:-1] + xe[1:]) / 2, reg.col_center_x(np.arange(1, reg.cols + 1))
+    )
+    np.testing.assert_allclose(
+        (ye[:-1] + ye[1:]) / 2, reg.row_center_y(np.arange(1, reg.rows + 1))
+    )
+    inner_x, inner_y = xe[1:-1], ye[1:-1]
+    assert reg.col_of_x(inner_x - 1e-6).tolist() == list(range(1, reg.cols))
+    assert reg.col_of_x(inner_x + 1e-6).tolist() == list(range(2, reg.cols + 1))
+    assert reg.row_of_y(inner_y - 1e-6).tolist() == list(range(1, reg.rows))
+    assert reg.row_of_y(inner_y + 1e-6).tolist() == list(range(2, reg.rows + 1))
+
+
+def test_scaled_lattice_follows_cv2_resize_pixel_centres():
+    # cv2.resize maps a source pixel position x to (x + 0.5)·s − 0.5; the
+    # scaled lattice must put every such point in the same cell.
+    reg = _calibrated_reg()
+    sx, sy = 2.5, 1.75
+    big = reg.scaled(sx, sy)
+    assert (big.cols, big.rows) == (reg.cols, reg.rows)
+    assert (big.cell_w, big.cell_h) == pytest.approx((reg.cell_w * sx, reg.cell_h * sy))
+    points = np.random.default_rng(0).uniform([-5, -5], [365, 285], size=(300, 2))
+    for x, y in points:
+        moved = ((x + 0.5) * sx - 0.5, (y + 0.5) * sy - 0.5)
+        assert big.px_to_cell(*moved) == reg.px_to_cell(x, y)
+
+
+def test_template_rotations_are_half_turns_with_a_valid_calibrated_lattice():
+    # register_grid never transposes, so quarter turns have no calibrated
+    # lattice (rotate_calibration raises) — every offered rotation must map one.
+    assert TEMPLATE_ROTATIONS == (0, 180)
+    cal = GridCalibration(offset_x=9.25, offset_y=4.74, pitch_x=0.9917, pitch_y=0.995)
+    for rotation in TEMPLATE_ROTATIONS:
+        rotate_calibration(cal, rotation, (1260, 1620))

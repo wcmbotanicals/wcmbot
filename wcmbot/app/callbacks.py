@@ -20,7 +20,7 @@ from ..imaging import load_bgr
 from ..multipiece import find_multipiece_regions, iter_region_crops
 from ..payload import PreparedTemplate
 from ..pipeline import find_piece, prepare_template
-from ..templates import TemplateRegistry, TemplateSpec, config_for_spec
+from ..templates import TemplateRegistry, config_for_spec
 from ..viz import DIAGNOSTIC_KEYS, build_multipiece_overview
 from . import views
 from .state import PieceSolve, SolveSession
@@ -29,14 +29,6 @@ from .state import PieceSolve, SolveSession
 # (session, location_md, summary_md, template_img, overview_img, pair_img,
 #  diag_piece, diag_piece_mask, diag_piece_field, diag_template_field).
 OUTPUT_FIELDS = 10
-
-# The template rotations the app offers — 0/180 for EVERY template, not a
-# per-template choice: ``geometry.register_grid`` never transposes the grid
-# (cols stay on the x-axis), so at 90/270 the matcher's cell lattice and the
-# drawn/numbered grid would contradict each other on any non-square grid, and
-# ``rotate_calibration`` raises for fitted calibrations at 90/270 for the same
-# reason. A quarter-turned physical layout is handled by turning the *photo*.
-ROTATION_CHOICES = (0, 180)
 
 
 @dataclass
@@ -54,25 +46,23 @@ class AppRuntime:
         default_factory=dict, repr=False
     )
 
-    def spec(self, template_id: str) -> TemplateSpec:
-        return self.registry.get(template_id)
-
     def prepared(
         self, template_id: str, rotation: int
-    ) -> tuple[TemplateSpec, MatcherConfig, PreparedTemplate]:
-        """The spec, config and prepared template for a (template, rotation),
-        loading + preparing once per pair."""
-        spec = self.spec(template_id)
+    ) -> tuple[MatcherConfig, PreparedTemplate]:
+        """The config and prepared template for a (template, rotation),
+        loading + preparing once per pair. The prepared template carries the
+        calibrated lattice the grid overlay draws, so views need no spec."""
         key = (template_id, int(rotation))
         hit = self._prepared.get(key)
         if hit is None:
+            spec = self.registry.get(template_id)
             cfg = config_for_spec(spec, self.extra_overrides)
             template = prepare_template(
                 load_bgr(str(spec.template_path)), cfg, rotation=int(rotation)
             )
             hit = (cfg, template)
             self._prepared[key] = hit
-        return (spec, *hit)
+        return hit
 
 
 def render_outputs(
@@ -94,13 +84,13 @@ def render_outputs(
     """
     if session is not None:
         template_id, rotation = session.template_id, session.rotation
-    spec, _, template = runtime.prepared(template_id, rotation)
+    _, template = runtime.prepared(template_id, rotation)
     diag = views.diagnostics_views(session)
     return (
         session,
         views.location_markdown(session),
         views.summary_markdown(session),
-        views.template_view(template.rgb, spec, int(rotation), show_grid, session),
+        views.template_view(template, show_grid, session),
         session.overview_rgb if session is not None else None,
         views.pairs_view(session),
         *(diag[key] for key in DIAGNOSTIC_KEYS),
@@ -134,7 +124,7 @@ def solve(
         yield render_outputs(runtime, None, template_id, rotation, show_grid)
         return
 
-    _, cfg, template = runtime.prepared(template_id, rotation)
+    cfg, template = runtime.prepared(template_id, rotation)
     session = SolveSession(
         template_id=template_id, rotation=rotation, multipiece=bool(multipiece)
     )

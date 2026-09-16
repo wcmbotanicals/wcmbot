@@ -1,19 +1,29 @@
 """Export a puzzle template with its grid overlay to a print-ready PNG.
 
 Usage:
-    python -m wcmbot.cli.export_grid <template_id> [--dpi DPI] [--output PATH]
-                                     [--rotation {0,90,180,270}]
+    python -m wcmbot.cli.export_grid <template_id> [--dpi DPI] [--alpha ALPHA]
+                                     [--rotation {0,180}] [--output PATH]
     python -m wcmbot.cli.export_grid --list
 
-The export is sized so the *template portion* (excluding the label margins)
-prints at the registry's ``export_width_cm`` at the requested DPI; the DPI is
-embedded in the PNG's ``pHYs`` chunk (written directly — nine bytes of stdlib
-``struct`` + ``zlib.crc32`` — so the CLI needs no Pillow dependency).
+The sheet is the reference to lay physical pieces on: the template, faded
+toward white paper (``--alpha`` = template opacity, default
+:data:`~wcmbot.viz.PRINT_TEMPLATE_ALPHA`) so the grid and labels stand out,
+with its grid lines, an ``R<row>``/``C<col>`` label in every cell and row/col
+numbers in the margin.
 
-Display note: the grid drawn here is the uniform display grid, not the
-die-cut :class:`~wcmbot.config.GridCalibration` lattice — calibration offsets
-are a few template pixels (sub-millimetre at print scale) and belong to
-matching, not to a printed reference sheet.
+The grid is the **matcher's own lattice** — ``prepare_template(...).grid``
+for the chosen rotation, die-cut calibration included — so every label names
+exactly the ``(row, col)`` the app reports for a piece in that cell. (A uniform
+extent/count split is off by up to ~4 mm horizontally / ~2 mm vertically at
+66 cm — about a fifth of a cell.) Rotation is 0/180 only
+(:data:`~wcmbot.geometry.TEMPLATE_ROTATIONS`).
+
+The template is resized to print resolution *first* and the overlay drawn at
+final pixel size (sizes derive from the on-page cell pitch), so text is crisp
+at any DPI. The template portion (excluding the label margins) prints at the
+registry's ``export_width_cm``; the DPI is embedded in the PNG's ``pHYs``
+chunk (written directly — nine bytes of stdlib ``struct`` + ``zlib.crc32`` —
+so the CLI needs no Pillow dependency).
 """
 
 from __future__ import annotations
@@ -26,9 +36,17 @@ from pathlib import Path
 
 import cv2
 
-from ..imaging import bgr_to_rgb, crop_border, load_bgr, rgb_to_bgr, rotate_quadrant
-from ..templates import TemplateRegistry, load_template_registry
-from ..viz import draw_grid_on_template
+from ..geometry import TEMPLATE_ROTATIONS
+from ..imaging import load_bgr, resize, rgb_to_bgr
+from ..pipeline import prepare_template
+from ..templates import TemplateRegistry, config_for_spec, load_template_registry
+from ..viz import (
+    PRINT_GRID_STYLE,
+    PRINT_TEMPLATE_ALPHA,
+    draw_grid_on_template,
+    fade_toward_white,
+    grid_margin,
+)
 
 _CM_PER_INCH = 2.54
 # PNG layout: 8-byte signature + IHDR chunk (4 length + 4 type + 13 data +
@@ -54,45 +72,50 @@ def export_template_grid(
     template_id: str,
     *,
     dpi: int = 150,
+    alpha: float = PRINT_TEMPLATE_ALPHA,
     output_path: str | Path | None = None,
     rotation: int | None = None,
     registry: TemplateRegistry | None = None,
 ) -> Path:
-    """Render ``template_id``'s grid overlay and write a DPI-tagged PNG.
+    """Render ``template_id``'s print sheet and write a DPI-tagged PNG.
 
-    ``rotation`` defaults to the template's registry ``default_rotation``.
-    Returns the written path. Prints a physical-size report (the margins added
-    by the grid overlay are included in the totals).
+    ``alpha`` is the template opacity in (0, 1] (1 = unfaded). ``rotation``
+    (0 or 180) defaults to the template's registry ``default_rotation``.
+    Returns the written path. Prints a physical-size report (the label margins
+    are included in the totals).
     """
     registry = registry or load_template_registry()
     spec = registry.get(template_id)
-
-    template_bgr = load_bgr(str(spec.template_path))
-    cropped = crop_border(template_bgr, spec.crop_x, spec.crop_y)
     if rotation is None:
         rotation = spec.default_rotation
-    rotated_rgb = bgr_to_rgb(rotate_quadrant(cropped, rotation))
+    if rotation not in TEMPLATE_ROTATIONS:
+        raise ValueError(
+            f"rotation must be one of {TEMPLATE_ROTATIONS}, got {rotation} — the "
+            "matching grid does not transpose"
+        )
+
+    prepared = prepare_template(
+        load_bgr(str(spec.template_path)), config_for_spec(spec), rotation=rotation
+    )
+    template_h, template_w = prepared.shape
+    pixels_per_cm = dpi / _CM_PER_INCH
+    page_w = round(spec.export_width_cm * pixels_per_cm)
+    page_h = round(template_h * page_w / template_w)
 
     print(
-        f"Applying grid overlay ({spec.rows} rows × {spec.cols} cols, "
-        f"rotation: {rotation}°)..."
+        f"Rendering {spec.rows}×{spec.cols} grid at {page_w}×{page_h} px "
+        f"({dpi} DPI, rotation {rotation}°, template alpha {alpha:g})..."
     )
-    with_grid = draw_grid_on_template(
-        rotated_rgb, spec.rows, spec.cols, rotation=rotation
+    # Fade at template resolution, where it is cheap (a per-pixel affine map
+    # commutes with resampling up to rounding); then resize to print resolution
+    # BEFORE drawing, carrying the lattice through the same resize.
+    page = resize(
+        fade_toward_white(prepared.rgb, alpha),
+        (page_w, page_h),
+        interpolation=cv2.INTER_LANCZOS4 if page_w > template_w else cv2.INTER_AREA,
     )
-
-    # Scale so the template portion prints at export_width_cm; the label
-    # margins ride along at the same scale.
-    template_h, template_w = rotated_rgb.shape[:2]
-    grid_h, grid_w = with_grid.shape[:2]
-    pixels_per_cm = dpi / _CM_PER_INCH
-    scale = (spec.export_width_cm * pixels_per_cm) / template_w
-    target_w, target_h = round(grid_w * scale), round(grid_h * scale)
-
-    print(f"Resizing to {target_w}×{target_h} pixels ({dpi} DPI)...")
-    resized = cv2.resize(
-        with_grid, (target_w, target_h), interpolation=cv2.INTER_LANCZOS4
-    )
+    grid = prepared.grid.scaled(page_w / template_w, page_h / template_h)
+    sheet = draw_grid_on_template(page, grid, style=PRINT_GRID_STYLE)
 
     if output_path is None:
         out = Path("output") / f"{template_id}_grid_{dpi}dpi.png"
@@ -100,23 +123,34 @@ def export_template_grid(
         out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    ok, encoded = cv2.imencode(".png", rgb_to_bgr(resized))
+    ok, encoded = cv2.imencode(".png", rgb_to_bgr(sheet))
     if not ok:
         raise RuntimeError("PNG encoding failed")
     out.write_bytes(_png_with_dpi(encoded.tobytes(), dpi))
 
-    template_height_cm = spec.export_width_cm * (template_h / template_w)
-    total_width_cm = spec.export_width_cm * (grid_w / template_w)
-    total_height_cm = template_height_cm * (grid_h / template_h)
-    margin_cm = (total_width_cm - spec.export_width_cm) / 2
+    sheet_h, sheet_w = sheet.shape[:2]
+    margin_cm = grid_margin(grid) / pixels_per_cm
     print(f"✓ Exported to: {out}")
-    print(f"  Pixel size: {target_w}×{target_h} @ {dpi} DPI")
-    print(f"  Template: {spec.export_width_cm:.1f} cm × {template_height_cm:.1f} cm")
+    print(f"  Pixel size: {sheet_w}×{sheet_h} @ {dpi} DPI")
     print(
-        f"  With margins: {total_width_cm:.1f} cm × {total_height_cm:.1f} cm "
-        f"(±{margin_cm:.1f} cm margins)"
+        f"  Template: {page_w / pixels_per_cm:.1f} cm × {page_h / pixels_per_cm:.1f} cm"
+    )
+    print(
+        f"  With margins: {sheet_w / pixels_per_cm:.1f} cm × "
+        f"{sheet_h / pixels_per_cm:.1f} cm (±{margin_cm:.1f} cm margins)"
     )
     return out
+
+
+def _opacity(text: str) -> float:
+    """argparse type for ``--alpha``: a template opacity in (0, 1]."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not 0.0 < value <= 1.0:
+        raise argparse.ArgumentTypeError(f"must be in (0, 1], got {text}")
+    return value
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -128,6 +162,16 @@ def main(argv: list[str] | None = None) -> None:
         "--dpi", type=int, default=150, help="Dots per inch (default: 150)"
     )
     parser.add_argument(
+        "--alpha",
+        type=_opacity,
+        default=PRINT_TEMPLATE_ALPHA,
+        help=(
+            "Template opacity in (0, 1]: lower fades the picture toward white "
+            "so labels and lines stand out; 1 = unfaded "
+            f"(default: {PRINT_TEMPLATE_ALPHA})"
+        ),
+    )
+    parser.add_argument(
         "--output",
         type=str,
         help="Output file path (default: output/{template}_grid_{dpi}dpi.png)",
@@ -135,7 +179,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--rotation",
         type=int,
-        choices=[0, 90, 180, 270],
+        choices=TEMPLATE_ROTATIONS,
         help="Template rotation in degrees (default: the template's default_rotation)",
     )
     parser.add_argument("--list", action="store_true", help="List available templates")
@@ -157,6 +201,7 @@ def main(argv: list[str] | None = None) -> None:
         export_template_grid(
             args.template,
             dpi=args.dpi,
+            alpha=args.alpha,
             output_path=args.output,
             rotation=args.rotation,
             registry=registry,
