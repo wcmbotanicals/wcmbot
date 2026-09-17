@@ -1,0 +1,22 @@
+**
+!Dockerfile
+!MANIFEST.in
+!LICENSE
+!README.md
+!app.py
+!pyproject.toml
+!requirements.txt
+!setup.py
+!versioneer.py
+!wcmbot/
+!wcmbot/**
+!media/
+!media/muspan_logo.png
+!media/templates/
+!media/templates/templates.json
+!media/templates/grass_puzzle.png
+!media/templates/maze_puzzle.png
+
+# Never bake host interpreter artefacts back into the read-only app tree.
+**/__pycache__/
+**/*.py[cod]

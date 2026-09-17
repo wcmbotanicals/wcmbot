@@ -1,0 +1,4 @@
+include media/muspan_logo.png
+include media/templates/templates.json
+include media/templates/grass_puzzle.png
+include media/templates/maze_puzzle.png

@@ -1,212 +1,195 @@
-"""Utilities for multi-piece segmentation.
+"""Multipiece separation + iteration.
 
-This module intentionally avoids Gradio/Plotly dependencies so it can be reused
-by the UI layer (app.py) and by benchmarks/scripts.
+Separate a photo of many pieces into per-piece regions, then yield a solved
+``MatchPayload`` per piece. The committed separation method is **external
+contours** — distance-transform/watershed was measured against it and lost
+decisively (17/28 regions detected on the crowded
+``difficult_multipiece`` grid vs contours' 28/28: its distance peaks merge
+neighbouring pieces, a detection ceiling below the 24-correct gate minimum).
+Region *ordering* is cosmetic only (the gate scores by **set-match**), so
+the ``median(h)*0.6`` row-clustering is presentation only.
+
+**Ownership boundary (do not re-duplicate):** the crop-and-solve loop lives ONLY
+here. ``iter_multipiece_payloads`` crops each region from the in-memory BGR array
+and matches it via ``pipeline.find_piece`` against a template the caller prepared
+**once** (``pipeline.prepare_template``) — no temp-file round-trips, no per-region
+template reload, and the pad math is defined once (below). Consumers (the eval
+harness, the gate tests, the app) **call this**; they never re-implement region
+cropping, the pad constant, or the per-piece solve. The harness owns only the
+set-match *scorer*.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Callable, Optional, Tuple
+from collections.abc import Iterator
 
 import cv2
 import numpy as np
 
-from wcmbot.matcher import compute_piece_mask
+from .config import MatcherConfig
+from .imaging import limit_pixels
+from .payload import MatchPayload, MultipieceRegion, PreparedTemplate
+from .pipeline import find_piece
+from .segmentation import foreground_mask
+
+# Padding around each detected region before solving, so a tight bbox doesn't
+# clip tabs. Single source of truth — no consumer re-hardcodes these.
+PAD_FRACTION = 0.06
+PAD_MIN_PX = 4
+
+# Speck floor, relative to the photo's own pieces rather than its frame: a
+# region counts as a piece if its area is at least SPECK_AREA_FRAC of the
+# typical piece area (the area-weighted median over candidate regions — specks
+# carry almost no area, so they cannot drag it down). A frame-fraction
+# floor (0.2%) capped the pieces per photo: a 112-piece mosaic of the crowded
+# gate grid (each piece ~0.1% of the frame) detected ZERO at every working
+# resolution. Measured on 3 grids, 3 other multi-piece photos and all the
+# singles: whole
+# pieces sit at 0.83-1.19x the typical area, the one real speck at 0.002x, so
+# any floor in [0.01, 0.8] separates them identically; 0.25 leaves room for
+# tab/hole-heavy pieces while still dropping frame-cut slivers too partial to
+# place.
+SPECK_AREA_FRAC = 0.25
+# Absolute noise floor (working-resolution px), applied before the typical
+# area is estimated.
+MIN_AREA_PX = 400
+# Row-clustering tolerance for cosmetic top-to-bottom / left-to-right ordering
+# (fraction of median region height), inherited from the previous app
+# unmeasured — but ordering is presentation only (the gate scores by set-match), so
+# it is correctness-irrelevant and a low-priority re-derive candidate, not a
+# grandfathered heuristic that affects placement.
+ROW_CLUSTER_FRAC = 0.6
 
 
-@dataclass
-class MultipieceRegion:
-    bbox: Tuple[int, int, int, int]
-    contour: np.ndarray
-    area: float
-
-
-def _compute_piece_mask_keep_all(
-    compute_piece_mask_fn: Callable,
-    image_bgr: np.ndarray,
-    matcher_config,
-    *,
-    template_bgr: Optional[np.ndarray] = None,
-    template_mask: Optional[np.ndarray] = None,
-) -> np.ndarray:
-    """Call a compute_piece_mask-like function with best-effort compatibility."""
-    try:
-        return compute_piece_mask_fn(
-            image_bgr,
-            matcher_config,
-            keep_largest_component=False,
-            template_bgr=template_bgr,
-            template_mask=template_mask,
-        )
-    except TypeError:
-        if template_bgr is not None:
-            try:
-                return compute_piece_mask_fn(
-                    image_bgr,
-                    matcher_config,
-                    keep_largest_component=False,
-                    template_bgr=template_bgr,
-                )
-            except TypeError:
-                pass
-        try:
-            return compute_piece_mask_fn(
-                image_bgr, matcher_config, keep_largest_component=False
-            )
-        except TypeError:
-            # Older signatures may not accept keep_largest_component.
-            return compute_piece_mask_fn(image_bgr, matcher_config)
-
-
-def _get_multipiece_config(matcher_config):
-    """Get config for multipiece mask computation.
-
-    Currently just returns the original config unchanged.
-    Retained as a compatibility layer for potential future extensions.
-    """
-    return matcher_config
-
-
-def compute_multipiece_mask(
-    image_bgr: np.ndarray,
-    matcher_config,
-    *,
-    compute_piece_mask_fn: Callable = compute_piece_mask,
-    invert_background: bool = True,
-    template_bgr: Optional[np.ndarray] = None,
-    template_mask: Optional[np.ndarray] = None,
-) -> np.ndarray:
-    """Compute a binary mask for separating multiple pieces.
-
-    If the mask selects mostly background, it is optionally inverted. Template
-    imagery can be supplied to support template-aware segmentation.
-    """
-    multipiece_config = _get_multipiece_config(matcher_config)
-
-    mask01 = _compute_piece_mask_keep_all(
-        compute_piece_mask_fn,
-        image_bgr,
-        multipiece_config,
-        template_bgr=template_bgr,
-        template_mask=template_mask,
+def _region_from_contour(cnt: np.ndarray) -> MultipieceRegion:
+    x, y, w, h = cv2.boundingRect(cnt)
+    return MultipieceRegion(
+        bbox=(int(x), int(y), int(w), int(h)),
+        contour=cnt,
+        area=float(cv2.contourArea(cnt)),
     )
 
-    if invert_background and mask01.sum() > 0.5 * mask01.size:
-        mask01 = (mask01 == 0).astype(np.uint8)
 
-    return mask01
-
-
-def find_multipiece_regions(
-    image_bgr: np.ndarray,
-    matcher_config,
-    *,
-    compute_piece_mask_fn: Callable = compute_piece_mask,
-    min_area_frac: float = 0.002,
-    template_bgr: Optional[np.ndarray] = None,
-    template_mask: Optional[np.ndarray] = None,
-) -> tuple[list[MultipieceRegion], np.ndarray]:
-    """Find candidate piece regions via contour detection.
-
-    Returns:
-      (regions, mask01)
-
-    The region ordering is stable and intended to match the UI expectations:
-    rows are inferred by grouping contour centers by vertical proximity, then
-    sorting left-to-right within each row.
-    """
-
-    mask01 = compute_multipiece_mask(
-        image_bgr,
-        matcher_config,
-        compute_piece_mask_fn=compute_piece_mask_fn,
-        template_bgr=template_bgr,
-        template_mask=template_mask,
-    )
+def _separate_contours(mask01: np.ndarray) -> list[MultipieceRegion]:
+    """External-contour separation — fast and robust when pieces don't touch."""
     mask255 = (mask01 > 0).astype(np.uint8) * 255
-
     contours, _ = cv2.findContours(mask255, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not contours:
-        return [], mask01
-
-    image_area = int(image_bgr.shape[0] * image_bgr.shape[1])
-    min_area = max(400, int(image_area * float(min_area_frac)))
-
-    regions: list[MultipieceRegion] = []
-    for cnt in contours:
-        area = float(cv2.contourArea(cnt))
-        if area < min_area:
-            continue
-        x, y, w, h = cv2.boundingRect(cnt)
-        regions.append(MultipieceRegion(bbox=(x, y, w, h), contour=cnt, area=area))
-
-    if not regions:
-        return [], mask01
-
-    heights = np.array([region.bbox[3] for region in regions], dtype=np.float32)
-    row_thresh = float(np.median(heights) * 0.6)
-
-    centers = [
-        (
-            region.bbox[0] + region.bbox[2] / 2.0,
-            region.bbox[1] + region.bbox[3] / 2.0,
-            idx,
-        )
-        for idx, region in enumerate(regions)
+    return [
+        _region_from_contour(c) for c in contours if cv2.contourArea(c) >= MIN_AREA_PX
     ]
-    centers.sort(key=lambda t: t[1])
 
-    rows: list[dict] = []
-    for cx, cy, idx in centers:
-        if not rows:
-            rows.append({"cy": cy, "items": [(cx, cy, idx)]})
-            continue
-        if abs(cy - rows[-1]["cy"]) <= row_thresh:
-            rows[-1]["items"].append((cx, cy, idx))
-            rows[-1]["cy"] = float(np.mean([item[1] for item in rows[-1]["items"]]))
+
+def _drop_specks(regions: list[MultipieceRegion]) -> list[MultipieceRegion]:
+    """Keep regions of at least :data:`SPECK_AREA_FRAC` of the typical piece
+    area (area-weighted median), however many pieces share the frame."""
+    if not regions:
+        return regions
+    areas = np.sort([r.area for r in regions])
+    cumulative = np.cumsum(areas)
+    typical = areas[np.searchsorted(cumulative, cumulative[-1] / 2)]
+    return [r for r in regions if r.area >= SPECK_AREA_FRAC * typical]
+
+
+def _order_regions(regions: list[MultipieceRegion]) -> list[MultipieceRegion]:
+    """Cosmetic top-to-bottom, then left-to-right ordering. Presentation only —
+    the gate scores multipiece by set-match, so order is not a correctness lever."""
+    if not regions:
+        return regions
+    cys = [r.bbox[1] + r.bbox[3] / 2.0 for r in regions]
+    heights = np.array([r.bbox[3] for r in regions], dtype=np.float32)
+    row_thresh = float(np.median(heights) * ROW_CLUSTER_FRAC)
+
+    rows: list[list[int]] = []  # each row is a list of region indices
+    row_cys: list[float] = []
+    for idx in sorted(range(len(regions)), key=lambda i: cys[i]):
+        if rows and abs(cys[idx] - row_cys[-1]) <= row_thresh:
+            rows[-1].append(idx)
+            row_cys[-1] = float(np.mean([cys[i] for i in rows[-1]]))
         else:
-            rows.append({"cy": cy, "items": [(cx, cy, idx)]})
+            rows.append([idx])
+            row_cys.append(cys[idx])
 
     ordered: list[MultipieceRegion] = []
     for row in rows:
-        row["items"].sort(key=lambda t: t[0])
-        ordered.extend([regions[idx] for _, _, idx in row["items"]])
+        row.sort(key=lambda i: regions[i].bbox[0])
+        ordered.extend(regions[i] for i in row)
+    return ordered
 
-    return ordered, mask01
 
+def find_multipiece_regions(
+    image_bgr: np.ndarray, cfg: MatcherConfig
+) -> list[MultipieceRegion]:
+    """Detect per-piece regions, in ``image_bgr``'s own (full-res) frame.
 
-def find_multipiece_region_dicts(
-    image_bgr: np.ndarray,
-    matcher_config,
-    *,
-    compute_piece_mask_fn: Callable = compute_piece_mask,
-    template_bgr: Optional[np.ndarray] = None,
-    template_mask: Optional[np.ndarray] = None,
-    min_area_frac: float = 0.002,
-) -> tuple[list[dict], np.ndarray]:
-    """Compatibility wrapper returning historical region dicts.
-
-    The original UI/test code represented regions as dictionaries:
-      {"bbox": (x, y, w, h), "contour": contour, "area": area}
-
-    Prefer using find_multipiece_regions() for typed access.
+    Segments via the shared foreground detector at the working resolution
+    (``cfg.max_input_px`` — detection only needs piece-scale blobs), separates
+    pieces by external contours (the committed method — see module docstring
+    for the watershed verdict), drops specks relative to the typical piece
+    (:func:`_drop_specks`), maps the regions back to the full-res frame, then
+    applies cosmetic ordering. Crops
+    are cut from the full-res photo; each is capped again by ``find_piece``.
+    No polarity guard is needed: the committed ``bg_distance`` mode defines
+    foreground as far-from-border-background by construction, so the table
+    border is always background (the retired ``hsv`` mode was the only one
+    that could invert the selection).
     """
-    regions, mask01 = find_multipiece_regions(
-        image_bgr,
-        matcher_config,
-        compute_piece_mask_fn=compute_piece_mask_fn,
-        template_bgr=template_bgr,
-        template_mask=template_mask,
-        min_area_frac=min_area_frac,
-    )
+    work = limit_pixels(image_bgr, cfg.max_input_px)
+    regions = _drop_specks(_separate_contours(foreground_mask(work, cfg)))
+    if work is not image_bgr:
+        sx = image_bgr.shape[1] / work.shape[1]
+        sy = image_bgr.shape[0] / work.shape[0]
+        regions = [r.scaled(sx, sy) for r in regions]
+    return _order_regions(regions)
 
-    region_dicts = [
-        {
-            "bbox": r.bbox,
-            "contour": r.contour,
-            "area": r.area,
-        }
-        for r in regions
-    ]
-    return region_dicts, mask01
+
+def _padded_region_crop(
+    image_bgr: np.ndarray, bbox: tuple[int, int, int, int]
+) -> np.ndarray:
+    """In-memory crop of a region bbox with a small pad (no disk IO)."""
+    x, y, w, h = bbox
+    pad = max(PAD_MIN_PX, int(min(w, h) * PAD_FRACTION))
+    img_h, img_w = image_bgr.shape[:2]
+    x0, y0 = max(0, x - pad), max(0, y - pad)
+    x1, y1 = min(img_w, x + w + pad), min(img_h, y + h + pad)
+    return image_bgr[y0:y1, x0:x1].copy()
+
+
+def iter_region_crops(
+    image_bgr: np.ndarray,
+    cfg: MatcherConfig,
+    *,
+    regions: list[MultipieceRegion] | None = None,
+) -> Iterator[tuple[int, MultipieceRegion, np.ndarray]]:
+    """Yield ``(region_index, region, padded_crop_bgr)`` for each detected piece.
+
+    The detect+crop half of the multipiece loop, exposed so diagnostics (e.g.
+    the harness's tabs-only mode) can reach per-piece crops without re-spelling
+    the region detection or pad math. ``region_index`` is 1-based. ``regions``
+    reuses an already-run :func:`find_multipiece_regions` result (the app
+    detects once up-front for its overview) instead of re-segmenting.
+    """
+    if regions is None:
+        regions = find_multipiece_regions(image_bgr, cfg)
+    for idx, region in enumerate(regions, start=1):
+        yield idx, region, _padded_region_crop(image_bgr, region.bbox)
+
+
+def iter_multipiece_payloads(
+    image_bgr: np.ndarray,
+    template: PreparedTemplate,
+    cfg: MatcherConfig,
+) -> Iterator[tuple[int, MultipieceRegion, MatchPayload]]:
+    """Yield ``(region_index, region, payload)`` for each detected piece.
+
+    Detects regions (via :func:`iter_region_crops`), then matches each padded
+    crop against the caller's already-prepared ``template`` via ``find_piece``
+    (no per-region template reload). This is the fail-loud crop+solve
+    composition (the eval harness's path); ``region_index`` is 1-based and
+    placement order is cosmetic. The region is yielded alongside its payload so
+    presentation (the overview overlay) never re-runs region detection to
+    recover it. The app instead composes :func:`iter_region_crops` +
+    ``find_piece`` itself — same halves, but with a per-piece error boundary
+    (one bad crop must not abort a 28-piece batch).
+    """
+    for idx, region, crop_bgr in iter_region_crops(image_bgr, cfg):
+        yield idx, region, find_piece(crop_bgr, template, cfg)

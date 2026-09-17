@@ -4,20 +4,27 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wcmbot"
-description = "Jigsaw puzzle solver with AI-powered piece matching"
+description = "Locate a jigsaw piece's grid cell and rotation in a puzzle template (Gradio app + CV pipeline)"
 readme = "README.md"
-requires-python = ">=3.10"
+# 3.12: weakref_slot dataclasses (3.11+) and the .python-version dev pin
+# (3.14 has no onnxruntime wheel for the optional rembg extra).
+requires-python = ">=3.12"
 license = { file = "LICENSE" }
 dynamic = ["version"]
 
+# Deliberately minimal: no Pillow/plotly/onnxruntime (imaging is cv2-only, the
+# app uses plain Gradio images, the export CLI writes its own PNG pHYs chunk).
+# rembg/torch are optional extras — import-safe on HF CPU.
+# Floors, not pins (the user's latest-stack policy): the code needs OpenCV 5
+# (viz.draw_text uses its TrueType FontFace API — 4.x has none), and the gate
+# was last measured on numpy 2 / gradio 6.27. An existing venv would otherwise
+# keep an older satisfying version. requirements.txt mirrors this list
+# (tests/test_deployment.py enforces it).
 dependencies = [
-    "Pillow",
-    "opencv-python-headless",
-    "numpy",
-    "gradio",
-    "plotly",
-    "onnxruntime",
-    "rembg[cpu]",
+    "numpy>=2",
+    "opencv-python-headless>=5",
+    "gradio>=6.27",
+    "pillow-heif",
 ]
 
 [project.urls]
@@ -25,8 +32,36 @@ repository = "https://github.com/wcmbotanicals/wcmbot"
 space = "https://huggingface.co/spaces/wcmbotanicals/wcmbot"
 
 [project.optional-dependencies]
+# Optional U^2-Net segmentation (config seg_mode="rembg"; not the committed path).
+rembg = ["rembg[cpu]"]
+# The parity-checked Torch correlation backend (--gpu). Measured NOT a speed
+# path on current hardware — this is the future-GPU seam.
+gpu = ["torch", "rembg[gpu]"]
 dev = ["ruff", "pytest", "playwright", "pytest-playwright", "versioneer[toml]", "torch"]
-gpu = ["rembg[gpu]", "torch"]
+
+[tool.ruff]
+# tmp/ is local scratch; _version.py and versioneer.py are generated/vendored.
+extend-exclude = ["tmp", "wcmbot/_version.py", "versioneer.py"]
+
+[tool.ruff.lint]
+# E/F = pyflakes+pycodestyle, I = isort, UP = pyupgrade (keeps PEP 585/604
+# modern typing enforced — no `typing.List`/`Optional` soup),
+# B = bugbear.
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# The ad-banner HTML is carried over verbatim from the original app (key
+# feature) — its inline styles don't wrap at 88 columns; the module holds only
+# that content so the exemption covers nothing else.
+"wcmbot/app/ads.py" = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--tb=short"
+markers = [
+    "e2e: end-to-end ground-truth gate cases (slow; exercise the full pipeline)",
+    "browser: Playwright smoke of the served app (needs `playwright install chromium`)",
+]
 
 [tool.versioneer]
 VCS = "git"
@@ -36,5 +71,7 @@ versionfile_build = "wcmbot/_version.py"
 tag_prefix = "v"
 parentdir_prefix = "wcmbot-"
 
-[tool.setuptools]
-packages = ["wcmbot"]
+# Discover subpackages (wcmbot.matching / app / cli) — an explicit ["wcmbot"]
+# list silently drops them from installs.
+[tool.setuptools.packages.find]
+include = ["wcmbot*"]

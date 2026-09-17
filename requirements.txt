@@ -1,7 +1,8 @@
-gradio
-numpy
-opencv-python
-Pillow
-plotly
-onnxruntime
-rembg
+# HuggingFace Spaces install path (the gradio SDK provides gradio itself;
+# listing it here keeps local `pip install -r` runs equivalent). Must equal
+# pyproject.toml [project.dependencies] — floors, never pins (latest-stack
+# policy); tests/test_deployment.py enforces the match.
+numpy>=2
+opencv-python-headless>=5
+gradio>=6.27
+pillow-heif

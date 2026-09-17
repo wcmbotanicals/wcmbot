@@ -1,201 +1,537 @@
-"""Visualization helpers (NumPy/OpenCV only).
+"""Visualization primitives + view assembly (NumPy/OpenCV only, UI-agnostic).
 
-This module is UI-agnostic: no Gradio/Plotly imports.
-It exists so the UI layer (app.py) and scripts/benchmarks can share image
-composition/annotation logic.
+Everything here draws from the typed :class:`~wcmbot.payload.Match` /
+:class:`~wcmbot.payload.MultipieceRegion` contracts.
+
+:func:`draw_grid_on_template` is the ONE grid-drawing owner (app overlay and
+print export): it draws the matcher's calibrated
+:class:`~wcmbot.geometry.GridRegistration` lattice — never a uniform split of
+the image — sized in cell-pitch units so it renders identically at template
+and at print resolution.
+
+Placement rendering is **outline-only** (a deliberate design choice): a match is
+confirmed by showing the piece *rotated to its matched orientation* beside a
+*tight zoom of the matched region with the piece contour drawn on it* — never by
+alpha-compositing the piece as a shaded interior over the template (on
+featureless templates the shading just obscures the texture being matched).
+
+The payload-level assemblers live here too: :func:`render_primary_views`
+(everything for one match), and the finer-grained
+:func:`render_placement_pair` / :func:`render_diagnostics` the app composes
+its screens from.
+
+Presentation values (colours, line/label styling, dash geometry, tile sizes)
+are module-level constants here — presentation, *not* ``MatcherConfig``. Image
+rotation is reused from ``imaging`` rather than re-spelled. Colours are **RGB**
+(the pipeline's display arrays are RGB; cv2 drawing is channel-order agnostic).
 """
 
 from __future__ import annotations
 
-from typing import Optional, Tuple
+from dataclasses import dataclass
+from typing import Literal
 
 import cv2
 import numpy as np
 
-# Default margin in pixels for grid labels around the template image
-DEFAULT_GRID_MARGIN = 40
+from .geometry import GridRegistration
+from .imaging import bgr_to_rgb, resize, rotate_quadrant
+from .payload import Match, MatchPayload, MultipieceRegion
+
+# --- presentation constants (named, single-sourced; not MatcherConfig) ------ #
+# Every overlay's text goes through :func:`draw_text` on OpenCV 5's TrueType
+# renderer (pixel sizes, real weights, Unicode — the app headers' "—"/"°"). The
+# Hershey ``putText`` overload is deliberately unused: OpenCV 5 ignores its
+# stroke ``thickness``, which silently erased the halo/outline passes the
+# overlays were built on.
+TEXT_FONT = cv2.FontFace("sans")
+# Semibold: regular (400) strokes read thin over the busy grass texture at
+# label sizes; bold (800) closes up the digit counters.
+TEXT_WEIGHT = 600
+# Match-outline labels (piece indices) — fixed pixel digit height, drawn at
+# template resolution, outlined in black so any piece colour reads.
+MATCH_LABEL_HEIGHT_PX = 18
+MATCH_LABEL_OUTLINE_PX = 2
+
+# Grid overlay geometry is sized in units of the lattice's on-image cell pitch
+# (the smaller cell side unless noted), so one overlay looks the same at
+# template resolution (the app) and at print resolution (the export, drawn
+# after upscaling to its DPI — never drawn small and upscaled, which blurs the
+# text).
+GRID_MARGIN_FRAC = 1.0  # label margin around the image
+# Outside row/col number height, per unit of the COLUMN pitch (what spaces the
+# top/bottom numbers): a 2-digit number spans ~3/4 of a column, leaving a clear
+# gap between neighbours (0.44 crowded them), and the app's numbers stay close
+# to their long-standing 17.6 px (15/17 px on grass/maze, whose cells are
+# 40 x 35 / 45 x 45 px there — sizing by the smaller side shrank grass's to 13).
+GRID_MARGIN_LABEL_FRAC = 0.38
+GRID_LABEL_COLOR = (0, 0, 0)
+# Per-cell "R<row>" over "C<col>" labels (print export): as large as the cell
+# allows — the two-line block (halo included) fills CELL_LABEL_FILL of the
+# cell along whichever side binds first (usually the widest label, e.g. "C36",
+# across the cell width), so the label reads at arm's length above a piece.
+CELL_LABEL_FILL = 0.8
+CELL_LABEL_LINE_GAP_FRAC = 0.35  # gap between the two lines / text height
+# A thin light halo keeps dark text legible on any texture (busy grass, the
+# maze print) without a backing plate hiding the picture; thicker halos fill
+# the glyph counters and read as blobs.
+CELL_LABEL_HALO_COLOR = (255, 255, 255)
+CELL_LABEL_HALO_FRAC = 0.08  # halo width per side / text height
 
 
-def rotate_template_preview(
-    image_rgb: Optional[np.ndarray], rotation: int
-) -> Optional[np.ndarray]:
-    """Rotate an RGB image by multiples of 90 degrees."""
-    if image_rgb is None:
-        return None
-    if rotation == 0:
-        return image_rgb
-    k = -(int(rotation) // 90)
-    return np.rot90(image_rgb, k=k)
+@dataclass(frozen=True, slots=True)
+class GridStyle:
+    """What differs between the on-screen and the printed grid overlay (all
+    sizes are fractions of the cell pitch; see :func:`draw_grid_on_template`)."""
+
+    canvas_bg: int  # gray level of the label margin
+    line_color: tuple[int, int, int]
+    line_frac: float  # line thickness
+    dash_frac: float  # dash (= gap) length; 0 draws solid lines
+    cell_labels: bool  # "R<row>"/"C<col>" in every cell
+
+
+GRID_CANVAS_BG = 245  # light-gray surround behind the app's labels
+# The app overlay: white dashed lines over the unfaded template, numbers in the
+# margin only (the look the app has always had).
+SCREEN_GRID_STYLE = GridStyle(
+    canvas_bg=GRID_CANVAS_BG,
+    line_color=(255, 255, 255),
+    line_frac=0.05,
+    dash_frac=0.25,
+    cell_labels=False,
+)
+# The print export: thin solid dark lines on white paper plus a label in every
+# cell, over a template faded by PRINT_TEMPLATE_ALPHA.
+PRINT_GRID_STYLE = GridStyle(
+    canvas_bg=255,
+    line_color=(60, 60, 60),
+    line_frac=0.022,  # ~0.35 mm at any DPI
+    dash_frac=0.0,
+    cell_labels=True,
+)
+# Default template opacity of the print export (``--alpha``), chosen from real
+# renders of both templates at 0.35/0.5/0.65/0.8/1.0: at 0.5 the faded picture
+# never gets darker than mid-gray, so the black labels and dark lines own the
+# whole dark half of the tonal range, while the picture keeps half its contrast
+# (grass shading and the maze print stay easy to match by eye). At 0.65+ the
+# lines sink into dark grass; at 0.35 the grass texture washes out.
+PRINT_TEMPLATE_ALPHA = 0.5
+
+# Per-piece colour cycle (RGB) shared by the multipiece overview, the template
+# outlines and the app's results table — one palette, one owner.
+PIECE_COLORS: tuple[tuple[int, int, int], ...] = (
+    (255, 0, 0),  # red
+    (0, 0, 255),  # blue
+    (255, 165, 0),  # orange
+    (255, 0, 255),  # magenta
+    (0, 255, 255),  # cyan
+    (255, 255, 0),  # yellow
+    (255, 0, 128),  # pink
+    (0, 128, 255),  # light blue
+    (0, 255, 128),  # green-cyan
+)
+MATCH_OUTLINE_COLOR = PIECE_COLORS[0]
+MATCH_OUTLINE_THICKNESS = 3
+# Thinner outline inside the tight region zoom (the crop is small; 3px reads
+# as a blob at that scale).
+ZOOM_OUTLINE_THICKNESS = 2
+# Placement confirmation crops exactly to the matched pattern. With both pair
+# halves normalized to the same height, the physical piece and matched region
+# therefore display at the same scale instead of shrinking the region inside a
+# decorative border.
+ZOOM_PAD_FRAC = 0.0
+# Neutral backdrop behind a masked piece (matches the grid canvas gray).
+PIECE_BG_GRAY = GRID_CANVAS_BG
+# Both halves of a placement pair are normalized to this height so the piece
+# photo (camera resolution) and the template zoom (template resolution) read at
+# comparable scale.
+PAIR_TILE_HEIGHT = 360
+# Label strip above stacked pair rows ("Piece 3" headers).
+LABEL_STRIP_HEIGHT = 28
+LABEL_STRIP_BG = 235
+LABEL_STRIP_TEXT_HEIGHT_PX = 13  # digit height of the header text
+LABEL_STRIP_INSET_PX = 8  # left text inset
+# Multipiece overview indices: digit height as a fraction of the piece bbox's
+# smaller side, with a floor so small pieces stay numbered legibly.
+OVERVIEW_LABEL_HEIGHT_FRAC = 0.37
+OVERVIEW_LABEL_MIN_HEIGHT_PX = 31
+OVERVIEW_LABEL_PAD_PX = 6  # black plate padding around the index
+# The overview is a diagnostic thumbnail: its longer side is capped here.
+OVERVIEW_MAX_DIM = 1400
+
+
+def _cell_pitch(grid: GridRegistration) -> float:
+    """The grid overlay's size unit: the smaller on-image cell side (px)."""
+    return min(grid.cell_w, grid.cell_h)
+
+
+def grid_margin(grid: GridRegistration) -> int:
+    """The label margin (px) :func:`draw_grid_on_template` adds on every side
+    of an image carrying ``grid``."""
+    return round(GRID_MARGIN_FRAC * _cell_pitch(grid))
+
+
+def check_alpha(alpha: float) -> float:
+    """Validate a template opacity: ``alpha`` in (0, 1] (NaN rejected)."""
+    if not 0.0 < alpha <= 1.0:
+        raise ValueError(f"alpha must be in (0, 1], got {alpha}")
+    return alpha
+
+
+def fade_toward_white(image_rgb: np.ndarray, alpha: float) -> np.ndarray:
+    """``alpha·image + (1 − alpha)·white`` — the print export's template fade
+    (``alpha`` = template opacity in (0, 1]; 1 returns the image unchanged)."""
+    check_alpha(alpha)
+    return cv2.convertScaleAbs(image_rgb, alpha=alpha, beta=255.0 * (1.0 - alpha))
+
+
+def _text_mask(text: str, size: int, pad_px: int = 0) -> np.ndarray:
+    """``text`` rendered white-on-black at font ``size``, cropped to its
+    **ink** box (``getTextSize`` reports the em line box, whose empty ascender
+    space would centre digits visibly high), then padded by ``pad_px``."""
+    x, y, w, h = cv2.getTextSize((0, 0), text, (0, 0), TEXT_FONT, size, TEXT_WEIGHT)
+    pad = size  # generous: glyph overhang beyond the line box
+    mask = np.zeros((h + 2 * pad, w + 2 * pad), np.uint8)
+    cv2.putText(mask, text, (pad - x, pad - y), 255, TEXT_FONT, size, TEXT_WEIGHT)
+    ys, xs = np.nonzero(mask)
+    if ys.size == 0:  # whitespace-only text
+        mask = np.zeros((1, 1), np.uint8)
+    else:
+        mask = mask[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+    return cv2.copyMakeBorder(mask, *(pad_px,) * 4, cv2.BORDER_CONSTANT, value=0)
+
+
+# Ink height of a digit per unit font size: converts the overlays' digit-height
+# budgets (px) to font sizes.
+_DIGIT_HEIGHT_PER_SIZE = _text_mask("0", 100).shape[0] / 100
+
+
+def _font_size(height_px: float) -> int:
+    return max(1, round(height_px / _DIGIT_HEIGHT_PER_SIZE))
+
+
+@dataclass(frozen=True, slots=True)
+class TextHalo:
+    """An outline painted under text: the ink mask dilated by ``width_px``."""
+
+    width_px: int
+    color: tuple[int, int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class TextPlate:
+    """A solid box painted behind text's ink box, ``pad_px`` wider per side."""
+
+    color: tuple[int, int, int]
+    pad_px: int
+
+
+def text_extent(
+    text: str, height_px: float, halo: TextHalo | None = None
+) -> tuple[int, int]:
+    """``(width, height)`` of the ink box (halo included) :func:`draw_text`
+    paints for these arguments."""
+    pad = halo.width_px if halo else 0
+    h, w = _text_mask(text, _font_size(height_px), pad).shape
+    return w, h
+
+
+def _blend_mask(
+    canvas: np.ndarray,
+    mask: np.ndarray,
+    top_left: tuple[int, int],
+    color: tuple[int, int, int],
+) -> None:
+    """Alpha-composite ``color`` onto ``canvas`` in place through ``mask``
+    (0-255 coverage) placed at ``top_left``, clipped to the canvas."""
+    x0, y0 = top_left
+    mh, mw = mask.shape
+    cx0, cy0 = max(x0, 0), max(y0, 0)
+    cx1, cy1 = min(x0 + mw, canvas.shape[1]), min(y0 + mh, canvas.shape[0])
+    if cx1 <= cx0 or cy1 <= cy0:
+        return
+    alpha = mask[cy0 - y0 : cy1 - y0, cx0 - x0 : cx1 - x0, None] / 255.0
+    roi = canvas[cy0:cy1, cx0:cx1]
+    roi[:] = (roi * (1.0 - alpha) + np.asarray(color) * alpha + 0.5).astype(np.uint8)
+
+
+def draw_text(
+    canvas: np.ndarray,
+    text: str,
+    anchor: tuple[float, float],
+    height_px: float,
+    color: tuple[int, int, int],
+    *,
+    align: Literal["center", "left"] = "center",
+    halo: TextHalo | None = None,
+    plate: TextPlate | None = None,
+) -> None:
+    """Draw ``text`` onto ``canvas`` **in place** — the one text primitive of
+    every overlay.
+
+    ``height_px`` is the digit (cap) height. The ink box is vertically centred
+    on ``anchor``'s y, and horizontally centred on its x (``"center"``) or
+    starts there (``"left"``). A ``plate`` is painted behind the box, then a
+    ``halo`` outline under the glyphs, keeping text legible on any
+    background."""
+    pad = halo.width_px if halo else 0
+    glyphs = _text_mask(text, _font_size(height_px), pad)
+    mh, mw = glyphs.shape
+    left = anchor[0] - mw / 2 if align == "center" else anchor[0] - pad
+    x0, y0 = round(left), round(anchor[1] - mh / 2)
+    if plate:
+        p = plate.pad_px
+        cv2.rectangle(
+            canvas,
+            (x0 - p, y0 - p),
+            (x0 + mw - 1 + p, y0 + mh - 1 + p),
+            plate.color,
+            -1,
+        )
+    if halo:
+        kernel = cv2.getStructuringElement(
+            cv2.MORPH_ELLIPSE, (2 * halo.width_px + 1, 2 * halo.width_px + 1)
+        )
+        _blend_mask(canvas, cv2.dilate(glyphs, kernel), (x0, y0), halo.color)
+    _blend_mask(canvas, glyphs, (x0, y0), color)
+
+
+def _draw_axis_line(
+    canvas: np.ndarray,
+    start: tuple[int, int],
+    stop: tuple[int, int],
+    color: tuple[int, int, int],
+    thickness: int,
+    dash: int,
+) -> None:
+    """A horizontal or vertical line from ``start`` to ``stop`` — solid when
+    ``dash`` is 0, else ``dash``-px dashes separated by equal gaps."""
+    if dash <= 0:
+        cv2.line(canvas, start, stop, color, thickness, cv2.LINE_AA)
+        return
+    (x0, y0), (x1, y1) = start, stop
+    dx, dy = int(x1 > x0), int(y1 > y0)
+    length = max(x1 - x0, y1 - y0)
+    for s in range(0, length, 2 * dash):
+        e = min(s + dash, length)
+        cv2.line(
+            canvas,
+            (x0 + dx * s, y0 + dy * s),
+            (x0 + dx * e, y0 + dy * e),
+            color,
+            thickness,
+            cv2.LINE_AA,
+        )
+
+
+def _cell_label_height(grid: GridRegistration) -> float:
+    """Text height (px) of the per-cell labels: the largest at which the
+    two-line ``R<row>``/``C<col>`` block, halo included, fits
+    :data:`CELL_LABEL_FILL` of the cell in both directions (glyph widths
+    measured on the actual labels — text width is linear in height)."""
+    ref_h = 100.0
+    widest = max(
+        text_extent(text, ref_h)[0]
+        for text in [f"R{r}" for r in range(1, grid.rows + 1)]
+        + [f"C{c}" for c in range(1, grid.cols + 1)]
+    )
+    halo = 2.0 * CELL_LABEL_HALO_FRAC
+    per_w = grid.cell_w / (widest / ref_h + halo)
+    per_h = grid.cell_h / (2.0 + CELL_LABEL_LINE_GAP_FRAC + halo)
+    return CELL_LABEL_FILL * min(per_w, per_h)
 
 
 def draw_grid_on_template(
     image_rgb: np.ndarray,
-    rows: int,
-    cols: int,
+    grid: GridRegistration,
     *,
-    rotation: int = 0,
-    line_color: Tuple[int, int, int] = (255, 255, 255),
-    line_thickness: int = 2,
-    label_color: Tuple[int, int, int] = (0, 0, 0),
-    font_scale: float = 0.8,
-    font_thickness: int = 2,
-    margin: int = DEFAULT_GRID_MARGIN,
+    style: GridStyle = SCREEN_GRID_STYLE,
 ) -> np.ndarray:
-    """Draw a grid overlay on template with row/column labels outside the image.
+    """Draw ``grid``'s cell boundaries over ``image_rgb`` with row/col numbers
+    in a margin around it (and, for :data:`PRINT_GRID_STYLE`, an
+    ``R<row>``/``C<col>`` label in every cell). RGB in, RGB out.
 
-    Args:
-        image_rgb: Template image in RGB format
-        rows: Number of rows in the puzzle grid
-        cols: Number of columns in the puzzle grid
-        rotation: Template rotation (0, 90, 180, 270)
-        line_color: Color for grid lines (RGB)
-        line_thickness: Thickness of grid lines
-        label_color: Color for row/column labels (RGB), default black
-        font_scale: Scale factor for label text
-        font_thickness: Thickness of label text
-        margin: Margin in pixels for labels around the image
+    ``grid`` is the lattice **in ``image_rgb``'s pixel frame** — the matcher's
+    own (``PreparedTemplate.grid``, or :meth:`GridRegistration.scaled` for a
+    resized copy) — so lines and numbers sit on exactly the cells the matcher
+    reports ``(row, col)`` in: die-cut calibration included, row 1 at the top
+    of the displayed (rotated) image. Never a uniform extent/count split: the
+    calibrated lattice differs from it by up to ~20% of a cell at the edges.
 
-    Returns:
-        Image with grid overlay and external labels (RGB)
-    """
-    if image_rgb is None:
-        return None
-
-    # Adjust grid dimensions based on rotation
-    if rotation in (90, 270):
-        rows, cols = cols, rows
-
+    Every size is a fraction of the cell pitch, so the overlay looks the same
+    at any resolution. The whole input image is translated by
+    :func:`grid_margin` onto the label canvas, so content drawn on
+    ``image_rgb`` *before* this call (match outlines) stays aligned without
+    any coordinate bookkeeping."""
     h, w = image_rgb.shape[:2]
+    pitch = _cell_pitch(grid)
+    margin = grid_margin(grid)
+    canvas = np.full((h + 2 * margin, w + 2 * margin, 3), style.canvas_bg, np.uint8)
+    canvas[margin : margin + h, margin : margin + w] = image_rgb
 
-    # Create expanded canvas with margin for labels
-    expanded_h = h + 2 * margin
-    expanded_w = w + 2 * margin
-    expanded = np.full(
-        (expanded_h, expanded_w, 3), 245, dtype=np.uint8
-    )  # Light gray background
+    # Boundaries in canvas px, clamped onto the image: a calibrated lattice can
+    # overhang an image edge by a fraction of a pixel.
+    xs = (np.clip(np.rint(grid.col_edges_x()), 0, w - 1).astype(int) + margin).tolist()
+    ys = (np.clip(np.rint(grid.row_edges_y()), 0, h - 1).astype(int) + margin).tolist()
+    color = style.line_color
+    thickness = max(1, round(style.line_frac * pitch))
+    dash = round(style.dash_frac * pitch)
+    for x in xs:
+        _draw_axis_line(canvas, (x, ys[0]), (x, ys[-1]), color, thickness, dash)
+    for y in ys:
+        _draw_axis_line(canvas, (xs[0], y), (xs[-1], y), color, thickness, dash)
 
-    # Place original image in center
-    expanded[margin : margin + h, margin : margin + w] = image_rgb
+    col_xs = (grid.col_center_x(np.arange(1, grid.cols + 1)) + margin).tolist()
+    row_ys = (grid.row_center_y(np.arange(1, grid.rows + 1)) + margin).tolist()
+    number_h = GRID_MARGIN_LABEL_FRAC * grid.cell_w
+    for row, cy in enumerate(row_ys, start=1):
+        for cx in (margin / 2, margin + w + margin / 2):
+            draw_text(canvas, str(row), (cx, cy), number_h, GRID_LABEL_COLOR)
+    for col, cx in enumerate(col_xs, start=1):
+        for cy in (margin / 2, margin + h + margin / 2):
+            draw_text(canvas, str(col), (cx, cy), number_h, GRID_LABEL_COLOR)
 
-    # Convert to BGR for OpenCV drawing
-    result_bgr = cv2.cvtColor(expanded, cv2.COLOR_RGB2BGR)
-
-    # Calculate cell dimensions
-    cell_width = w / cols
-    cell_height = h / rows
-
-    # Draw vertical grid lines (dotted)
-    dash_length = 10
-    gap_length = 10
-    for col_idx in range(cols + 1):
-        x = margin + int(col_idx * cell_width)
-        # Draw dotted line
-        for y in range(margin, margin + h, dash_length + gap_length):
-            y_end = min(y + dash_length, margin + h)
-            cv2.line(
-                result_bgr,
-                (x, y),
-                (x, y_end),
-                line_color,
-                line_thickness,
-                cv2.LINE_AA,
-            )
-
-    # Draw horizontal grid lines (dotted)
-    for row_idx in range(rows + 1):
-        y = margin + int(row_idx * cell_height)
-        # Draw dotted line
-        for x in range(margin, margin + w, dash_length + gap_length):
-            x_end = min(x + dash_length, margin + w)
-            cv2.line(
-                result_bgr,
-                (x, y),
-                (x_end, y),
-                line_color,
-                line_thickness,
-                cv2.LINE_AA,
-            )
-
-    # Draw row labels (outside left and right edges)
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    for row_idx in range(rows):
-        y = margin + int((row_idx + 0.5) * cell_height)
-        label = str(row_idx + 1)
-
-        text_size, _ = cv2.getTextSize(label, font, font_scale, font_thickness)
-        text_w, text_h = text_size
-
-        # Left side label
-        cv2.putText(
-            result_bgr,
-            label,
-            (margin // 2 - text_w // 2, y + text_h // 2),
-            font,
-            font_scale,
-            label_color,
-            font_thickness,
-            cv2.LINE_AA,
+    if style.cell_labels:
+        label_h = _cell_label_height(grid)
+        offset = 0.5 * label_h * (1.0 + CELL_LABEL_LINE_GAP_FRAC)
+        halo = TextHalo(
+            max(1, round(CELL_LABEL_HALO_FRAC * label_h)), CELL_LABEL_HALO_COLOR
         )
-
-        # Right side label
-        cv2.putText(
-            result_bgr,
-            label,
-            (margin + w + margin // 2 - text_w // 2, y + text_h // 2),
-            font,
-            font_scale,
-            label_color,
-            font_thickness,
-            cv2.LINE_AA,
-        )
-
-    # Draw column labels (outside top and bottom edges)
-    for col_idx in range(cols):
-        x = margin + int((col_idx + 0.5) * cell_width)
-        label = str(col_idx + 1)
-
-        text_size, _ = cv2.getTextSize(label, font, font_scale, font_thickness)
-        text_w, text_h = text_size
-
-        # Top label
-        cv2.putText(
-            result_bgr,
-            label,
-            (x - text_w // 2, margin // 2 + text_h // 2),
-            font,
-            font_scale,
-            label_color,
-            font_thickness,
-            cv2.LINE_AA,
-        )
-
-        # Bottom label
-        cv2.putText(
-            result_bgr,
-            label,
-            (x - text_w // 2, margin + h + margin // 2 + text_h // 2),
-            font,
-            font_scale,
-            label_color,
-            font_thickness,
-            cv2.LINE_AA,
-        )
-
-    # Convert back to RGB
-    return cv2.cvtColor(result_bgr, cv2.COLOR_BGR2RGB)
+        for row, cy in enumerate(row_ys, start=1):
+            for col, cx in enumerate(col_xs, start=1):
+                for text, y in ((f"R{row}", cy - offset), (f"C{col}", cy + offset)):
+                    draw_text(
+                        canvas,
+                        text,
+                        (cx, y),
+                        label_h,
+                        GRID_LABEL_COLOR,
+                        halo=halo,
+                    )
+    return canvas
 
 
-def stack_images_vertical(
-    images: list[np.ndarray],
+# --------------------------------------------------------------------------- #
+# match outlines (the committed placement rendering — outline, never shading)
+# --------------------------------------------------------------------------- #
+def _outline_polys(match: Match, shift: tuple[int, int] = (0, 0)) -> list[np.ndarray]:
+    """The match's piece contours (template coords) as int32 polylines, shifted
+    by ``shift``; falls back to the bbox rectangle when contours are absent
+    (hand-built matches in tests)."""
+    sx, sy = shift
+    if match.contours:
+        return [
+            (np.asarray(c).reshape(-1, 2) + np.array([sx, sy])).astype(np.int32)
+            for c in match.contours
+        ]
+    tlx, tly = match.tl
+    brx, bry = match.br
+    box = np.array(
+        [[tlx, tly], [brx, tly], [brx, bry], [tlx, bry]], dtype=np.int32
+    ) + np.array([sx, sy])
+    return [box]
+
+
+def draw_match_outline(
+    canvas_rgb: np.ndarray,
+    match: Match,
     *,
-    gap: int = 8,
-    background: int = 255,
-    max_width: int = 0,
-) -> tuple[Optional[np.ndarray], list[int]]:
-    """Stack images vertically and return (stacked_image, list_of_heights)."""
-    if not images:
-        return None, []
+    color: tuple[int, int, int] = MATCH_OUTLINE_COLOR,
+    thickness: int = MATCH_OUTLINE_THICKNESS,
+    label: str | None = None,
+    shift: tuple[int, int] = (0, 0),
+) -> None:
+    """Draw the piece outline (and an optional centre label) for ``match`` onto
+    ``canvas_rgb`` **in place**. ``shift`` offsets all coordinates (used by
+    zoomed crops whose origin is not the template origin)."""
+    cv2.polylines(
+        canvas_rgb, _outline_polys(match, shift), True, color, thickness, cv2.LINE_AA
+    )
+    if label is None:
+        return
+    center = (match.center[0] + shift[0], match.center[1] + shift[1])
+    draw_text(
+        canvas_rgb,
+        label,
+        center,
+        MATCH_LABEL_HEIGHT_PX,
+        color,
+        halo=TextHalo(MATCH_LABEL_OUTLINE_PX, (0, 0, 0)),
+    )
 
+
+def match_region_zoom(
+    template_rgb: np.ndarray,
+    match: Match,
+    *,
+    pad_frac: float = ZOOM_PAD_FRAC,
+    color: tuple[int, int, int] = MATCH_OUTLINE_COLOR,
+    thickness: int = ZOOM_OUTLINE_THICKNESS,
+) -> np.ndarray:
+    """Tight zoom of the matched template region with the piece outline drawn on
+    it — the placement-confirmation view (outline only; the template texture
+    under the piece stays fully visible)."""
+    h, w = template_rgb.shape[:2]
+    tlx, tly = match.tl
+    brx, bry = match.br
+    pad = int(round(pad_frac * max(brx - tlx, bry - tly)))
+    x0, y0 = max(0, tlx - pad), max(0, tly - pad)
+    x1, y1 = min(w, brx + pad), min(h, bry + pad)
+    crop = template_rgb[y0:y1, x0:x1].copy()
+    draw_match_outline(crop, match, color=color, thickness=thickness, shift=(-x0, -y0))
+    return crop
+
+
+def rotate_masked_piece(
+    piece_rgb: np.ndarray,
+    piece_mask: np.ndarray,
+    rot: int,
+    *,
+    background: int = PIECE_BG_GRAY,
+) -> np.ndarray:
+    """The masked piece rotated to its matched cardinal orientation on a neutral
+    backdrop — the other half of the placement-confirmation pair."""
+    shown = np.full_like(piece_rgb, background)
+    fg = piece_mask > 0
+    shown[fg] = piece_rgb[fg]
+    return rotate_quadrant(shown, rot)
+
+
+# --------------------------------------------------------------------------- #
+# multipiece overview + stacking
+# --------------------------------------------------------------------------- #
+def build_multipiece_overview(
+    grid_bgr: np.ndarray, regions: list[MultipieceRegion]
+) -> np.ndarray:
+    """Diagnostic overview: detected contours + 1-based indices drawn over a
+    copy of the grid photo downscaled to :data:`OVERVIEW_MAX_DIM` (BGR in, RGB
+    out)."""
+    h, w = grid_bgr.shape[:2]
+    scale = min(1.0, OVERVIEW_MAX_DIM / max(h, w))
+    preview = bgr_to_rgb(resize(grid_bgr, (int(w * scale), int(h * scale))))
+
+    for idx, region in enumerate(regions):
+        color = PIECE_COLORS[idx % len(PIECE_COLORS)]
+        shown = region.scaled(scale, scale)
+        cv2.drawContours(preview, [shown.contour], -1, color, 2)
+        x, y, bw, bh = shown.bbox
+        label_h = max(
+            OVERVIEW_LABEL_MIN_HEIGHT_PX, OVERVIEW_LABEL_HEIGHT_FRAC * min(bw, bh)
+        )
+        draw_text(
+            preview,
+            str(idx + 1),
+            (x + bw / 2, y + bh / 2),
+            label_h,
+            color,
+            plate=TextPlate((0, 0, 0), OVERVIEW_LABEL_PAD_PX),
+        )
+    return preview
+
+
+def _prepare_rgb_u8(images: list[np.ndarray]) -> list[np.ndarray]:
+    """Coerce a list of images to 3-channel uint8, dropping ``None`` entries."""
     prepared: list[np.ndarray] = []
     for img in images:
         if img is None:
@@ -205,21 +541,22 @@ def stack_images_vertical(
         if img.dtype != np.uint8:
             img = np.clip(img, 0, 255).astype(np.uint8)
         prepared.append(img)
+    return prepared
 
+
+def stack_images_vertical(
+    images: list[np.ndarray],
+    *,
+    gap: int = 8,
+    background: int = 255,
+) -> np.ndarray | None:
+    """Stack RGB (or gray) images vertically, left-aligned, on a solid
+    background."""
+    prepared = _prepare_rgb_u8(images)
     if not prepared:
-        return None, []
+        return None
 
-    widths = [img.shape[1] for img in prepared]
-    max_w = max(widths)
-    if max_width and max_w > max_width:
-        scale = max_width / max_w
-        resized = []
-        for img in prepared:
-            h, w = img.shape[:2]
-            resized.append(cv2.resize(img, (int(w * scale), int(h * scale))))
-        prepared = resized
-        widths = [img.shape[1] for img in prepared]
-        max_w = max(widths)
+    max_w = max(img.shape[1] for img in prepared)
 
     heights = [img.shape[0] for img in prepared]
     total_h = sum(heights) + gap * (len(prepared) - 1)
@@ -229,183 +566,131 @@ def stack_images_vertical(
         h, w = img.shape[:2]
         out[y : y + h, :w] = img
         y += h + gap
-    return out, heights
+    return out
 
 
-def annotate_pair_image(image: np.ndarray, label: str) -> np.ndarray:
-    annotated = image.copy()
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    font_scale = 0.8
-    thickness = 2
-    text_size, _ = cv2.getTextSize(label, font, font_scale, thickness)
-    text_w, text_h = text_size
-    pad = 6
-    x = pad
-    y = pad + text_h
-    cv2.rectangle(
-        annotated,
-        (x - pad, y - text_h - pad),
-        (x + text_w + pad, y + pad),
-        (255, 255, 255),
-        -1,
-    )
-    cv2.putText(annotated, label, (x, y), font, font_scale, (0, 0, 0), thickness)
-    return annotated
-
-
-def rotate_image(
-    img: np.ndarray,
-    angle: float,
+def stack_images_horizontal(
+    images: list[np.ndarray],
     *,
-    interpolation: int = cv2.INTER_LINEAR,
-    border_value: int | tuple[int, int, int] = 0,
-) -> np.ndarray:
-    """Rotate an image around its center with bounds expansion."""
-    h, w = img.shape[:2]
-    M = cv2.getRotationMatrix2D((w / 2, h / 2), -float(angle), 1.0)
-    cos = abs(M[0, 0])
-    sin = abs(M[0, 1])
-    nw = int(h * sin + w * cos)
-    nh = int(h * cos + w * sin)
-    M[0, 2] += nw / 2 - w / 2
-    M[1, 2] += nh / 2 - h / 2
-    return cv2.warpAffine(
-        img,
-        M,
-        (nw, nh),
-        flags=interpolation,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=border_value,
+    gap: int = 12,
+    background: int = 255,
+    height: int = 0,
+) -> np.ndarray | None:
+    """Stack images side by side on a solid background. ``height`` > 0 rescales
+    every input to that height first (the placement pair normalizes a camera-res
+    piece against a template-res zoom this way)."""
+    prepared = _prepare_rgb_u8(images)
+    if not prepared:
+        return None
+
+    if height:
+        prepared = [
+            resize(img, (max(1, round(img.shape[1] * height / img.shape[0])), height))
+            for img in prepared
+        ]
+
+    max_h = max(img.shape[0] for img in prepared)
+    total_w = sum(img.shape[1] for img in prepared) + gap * (len(prepared) - 1)
+    out = np.full((max_h, total_w, 3), background, dtype=np.uint8)
+    x = 0
+    for img in prepared:
+        h, w = img.shape[:2]
+        y0 = (max_h - h) // 2
+        out[y0 : y0 + h, x : x + w] = img
+        x += w + gap
+    return out
+
+
+def label_image(image_rgb: np.ndarray, text: str) -> np.ndarray:
+    """Prepend a text strip above an image (piece headers in stacked views)."""
+    h, w = image_rgb.shape[:2]
+    strip = np.full((LABEL_STRIP_HEIGHT, w, 3), LABEL_STRIP_BG, dtype=np.uint8)
+    draw_text(
+        strip,
+        text,
+        (LABEL_STRIP_INSET_PX, LABEL_STRIP_HEIGHT / 2),
+        LABEL_STRIP_TEXT_HEIGHT_PX,
+        (0, 0, 0),
+        align="left",
+    )
+    return np.vstack([strip, image_rgb])
+
+
+def to_display_u8(arr: np.ndarray) -> np.ndarray:
+    """Min-max-normalize an arbitrary (float) array to displayable uint8. Used
+    on the payload's opaque ``*_field`` imagery — pure display scaling, no
+    interpretation of the representation."""
+    a = np.asarray(arr, dtype=np.float32)
+    lo, hi = float(a.min()), float(a.max())
+    if hi <= lo:
+        return np.zeros(a.shape, dtype=np.uint8)
+    return (255.0 * (a - lo) / (hi - lo)).astype(np.uint8)
+
+
+# --------------------------------------------------------------------------- #
+# view assembly (public API over MatchPayload)
+# --------------------------------------------------------------------------- #
+# The mask/field diagnostic panel names, spelled once — render_diagnostics
+# produces exactly these keys and the app's panel wiring consumes them.
+DIAGNOSTIC_KEYS = ("piece", "piece_mask", "piece_field", "template_field")
+
+
+def render_placement_pair(payload: MatchPayload, match_index: int) -> np.ndarray:
+    """The placement-confirmation pair for one match: the masked piece rotated
+    to its matched orientation beside the outline-only region zoom, both at
+    :data:`PAIR_TILE_HEIGHT`. Split out of :func:`render_primary_views` so the
+    app's streamed multipiece view can (re)build one piece's pair without
+    paying for a full-template copy."""
+    match = payload.matches[payload.clamp_index(match_index)]
+    piece_rotated = rotate_masked_piece(
+        payload.piece_rgb, payload.piece_mask, match.rot
+    )
+    region_zoom = match_region_zoom(payload.template_rgb, match)
+    return stack_images_horizontal(
+        [piece_rotated, region_zoom], height=PAIR_TILE_HEIGHT
     )
 
 
-def overlay_piece_on_template(
-    template_bgr: np.ndarray,
-    piece_bgr: np.ndarray,
-    piece_mask: np.ndarray,
-    match: dict,
-    *,
-    alpha: float = 0.85,
-) -> None:
-    """Overlay a piece onto a template image in-place.
-
-    Expects match to contain 'tl', 'br', and optionally 'rot'.
-    """
-
-    tlx, tly = match.get("tl", (0, 0))
-    brx, bry = match.get("br", (0, 0))
-    target_w = max(1, brx - tlx)
-    target_h = max(1, bry - tly)
-    if target_w <= 0 or target_h <= 0:
-        return
-
-    mask01 = (piece_mask > 0).astype(np.uint8) * 255
-    rot = match.get("rot", 0)
-    rot_piece = rotate_image(
-        piece_bgr, rot, interpolation=cv2.INTER_LINEAR, border_value=(0, 0, 0)
-    )
-    rot_mask = rotate_image(
-        mask01, rot, interpolation=cv2.INTER_NEAREST, border_value=0
-    )
-    piece_rs = cv2.resize(
-        rot_piece, (target_w, target_h), interpolation=cv2.INTER_LINEAR
-    )
-    mask_rs = cv2.resize(
-        rot_mask, (target_w, target_h), interpolation=cv2.INTER_NEAREST
-    )
-
-    tmpl_h, tmpl_w = template_bgr.shape[:2]
-    src_x0 = max(0, -tlx)
-    src_y0 = max(0, -tly)
-    src_x1 = target_w - max(0, brx - tmpl_w)
-    src_y1 = target_h - max(0, bry - tmpl_h)
-    dst_x0 = max(0, tlx)
-    dst_y0 = max(0, tly)
-    dst_x1 = min(tmpl_w, brx)
-    dst_y1 = min(tmpl_h, bry)
-
-    if dst_x1 <= dst_x0 or dst_y1 <= dst_y0:
-        return
-    if src_x1 <= src_x0 or src_y1 <= src_y0:
-        return
-
-    piece_patch = piece_rs[src_y0:src_y1, src_x0:src_x1]
-    mask_patch = mask_rs[src_y0:src_y1, src_x0:src_x1]
-    template_patch = template_bgr[dst_y0:dst_y1, dst_x0:dst_x1]
-    if piece_patch.shape[:2] != template_patch.shape[:2]:
-        return
-
-    mask_norm = (mask_patch > 127).astype(np.float32)
-    if mask_norm.ndim == 2:
-        mask_norm = mask_norm[:, :, np.newaxis]
-    mask_norm = np.clip(mask_norm * float(alpha), 0.0, 1.0)
-    blended_patch = (template_patch * (1 - mask_norm) + piece_patch * mask_norm).astype(
-        np.uint8
-    )
-    template_bgr[dst_y0:dst_y1, dst_x0:dst_x1] = blended_patch
+def render_diagnostics(payload: MatchPayload) -> dict[str, np.ndarray]:
+    """The :data:`DIAGNOSTIC_KEYS` panels only (piece crop, mask, and the two
+    display-normalized correlation fields) — match-independent, and cheap
+    compared to the placement views, so the app's diagnostics panel can
+    re-render without paying for a full-template copy."""
+    return {
+        "piece": payload.piece_rgb,
+        "piece_mask": (payload.piece_mask > 0).astype(np.uint8) * 255,
+        "piece_field": to_display_u8(payload.piece_field),
+        "template_field": to_display_u8(payload.template_field),
+    }
 
 
-def build_multipiece_overview(
-    grid_bgr: np.ndarray,
-    regions: list[dict],
-    colors_bgr: list[Tuple[int, int, int]],
-    *,
-    max_dim: int = 1400,
-) -> np.ndarray:
-    """Render a diagnostic overview showing detected piece contours + indices."""
+def render_primary_views(
+    payload: MatchPayload, match_index: int
+) -> dict[str, np.ndarray]:
+    """Assemble every named view image for one match of a solved payload.
 
-    h, w = grid_bgr.shape[:2]
-    scale = min(1.0, max_dim / max(h, w))
-    if scale < 1.0:
-        preview = cv2.resize(
-            grid_bgr, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA
-        )
-    else:
-        preview = grid_bgr.copy()
+    Keys: ``template`` (full template + selected-match outline, un-margined so
+    a grid overlay can be layered after), ``region_zoom`` + ``piece_rotated``
+    (the outline-only placement-confirmation halves), ``pair`` (the two side by
+    side at a common height), and the :data:`DIAGNOSTIC_KEYS` panels.
+    ``match_index`` is clamped (:meth:`~wcmbot.payload.MatchPayload.clamp_index`).
 
-    for idx, region in enumerate(regions):
-        color = colors_bgr[idx % len(colors_bgr)]
-        cnt = region["contour"]
-        if scale < 1.0:
-            cnt = (cnt * scale).astype(np.int32)
-        cv2.drawContours(preview, [cnt], -1, color, 2)
+    The one-payload-everything assembler (public API). The app composes its
+    screens from the finer-grained pieces instead — multi-piece outlines via
+    :func:`draw_match_outline`, pairs via :func:`render_placement_pair`,
+    panels via :func:`render_diagnostics`."""
+    idx = payload.clamp_index(match_index)
+    match = payload.matches[idx]
 
-        x, y, bw, bh = region["bbox"]
-        if scale < 1.0:
-            x = int(x * scale)
-            y = int(y * scale)
-            bw = max(1, int(bw * scale))
-            bh = max(1, int(bh * scale))
-        cx = x + bw // 2
-        cy = y + bh // 2
+    template = payload.template_rgb.copy()
+    draw_match_outline(template, match)
 
-        label = str(idx + 1)
-        font = cv2.FONT_HERSHEY_SIMPLEX
-        font_scale = max(1.4, min(bw, bh) / 60)
-        thickness = max(2, int(font_scale * 1.5))
-        text_size, _ = cv2.getTextSize(label, font, font_scale, thickness)
-        text_w, text_h = text_size
-        label_x = int(cx - text_w / 2)
-        label_y = int(cy + text_h / 2)
-        label_x = max(x + 4, min(label_x, x + bw - text_w - 4))
-        label_y = max(y + text_h + 4, min(label_y, y + bh - 4))
-
-        pad = 6
-        box_tl = (max(0, label_x - pad), max(0, label_y - text_h - pad))
-        box_br = (
-            min(preview.shape[1] - 1, label_x + text_w + pad),
-            min(preview.shape[0] - 1, label_y + pad),
-        )
-        cv2.rectangle(preview, box_tl, box_br, (0, 0, 0), -1)
-        cv2.putText(
-            preview,
-            label,
-            (label_x, label_y),
-            font,
-            font_scale,
-            color,
-            thickness,
-            cv2.LINE_AA,
-        )
-
-    return cv2.cvtColor(preview, cv2.COLOR_BGR2RGB)
+    return {
+        "template": template,
+        "region_zoom": match_region_zoom(payload.template_rgb, match),
+        "piece_rotated": rotate_masked_piece(
+            payload.piece_rgb, payload.piece_mask, match.rot
+        ),
+        "pair": render_placement_pair(payload, idx),
+        **render_diagnostics(payload),
+    }

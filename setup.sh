@@ -17,7 +17,7 @@ else
     RUN_PREFIX=""
 fi
 
-# Install Playwright browsers (chromium only for E2E tests)
+# Install Playwright browsers (chromium; used by tests/test_browser.py)
 echo "🎭 Installing Playwright browsers..."
 if [ -n "$RUN_PREFIX" ]; then
     $RUN_PREFIX playwright install chromium
@@ -28,33 +28,18 @@ fi
 echo ""
 echo "✅ Setup complete!"
 echo ""
+run() { if [ -n "$RUN_PREFIX" ]; then echo "  $RUN_PREFIX $1"; else echo "  $1"; fi }
 echo "To start the Gradio interface, run:"
-if [ -n "$RUN_PREFIX" ]; then
-    echo "  uv run python app.py"
-else
-    echo "  python app.py"
-fi
+run "python -m wcmbot.app.main"
 echo ""
 echo "To export template grids to PNG files, run:"
-if [ -n "$RUN_PREFIX" ]; then
-    echo "  uv run python export_template_grid.py --help"
-else
-    echo "  python export_template_grid.py --help"
-fi
+run "python -m wcmbot.cli.export_grid --help"
 echo ""
 echo "Examples:"
-if [ -n "$RUN_PREFIX" ]; then
-    echo "  uv run python export_template_grid.py sample_puzzle"
-    echo "  uv run python export_template_grid.py grass_puzzle --dpi 150 --rotation 90"
-else
-    echo "  python export_template_grid.py sample_puzzle"
-    echo "  python export_template_grid.py grass_puzzle --dpi 150 --rotation 90"
-fi
+run "python -m wcmbot.cli.export_grid maze_puzzle"
+run "python -m wcmbot.cli.export_grid grass_puzzle --dpi 150 --rotation 180"
 echo ""
-echo "To run tests:"
-if [ -n "$RUN_PREFIX" ]; then
-    echo "  uv run python -m pytest -v"
-else
-    echo "  python -m pytest -v"
-fi
+echo "To run tests and the ground-truth gate:"
+run "python -m pytest -v"
+run "python -m eval.harness"
 echo ""

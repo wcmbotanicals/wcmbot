@@ -2,20 +2,24 @@
   "default_template": "grass_puzzle",
   "templates": [
     {
-      "id": "sample_puzzle",
-      "label": "Sample Puzzle",
-      "template_path": "media/templates/sample_puzzle.png",
+      "id": "maze_puzzle",
+      "label": "Maze Puzzle",
+      "template_path": "media/templates/maze_puzzle.png",
       "rows": 28,
       "cols": 36,
       "crop_x": 0,
       "crop_y": 0,
       "default_rotation": 180,
-      "auto_align_default": true,
       "export_width_cm": 66,
       "piece_dirs": [
-        "media/pieces/sample_puzzle"
+        "media/pieces/maze_puzzle"
       ],
-      "matcher_overrides": {}
+      "matcher_overrides": {
+        "grid_cal_offset_x": 9.25,
+        "grid_cal_offset_y": 4.74,
+        "grid_cal_pitch_x": 0.9917,
+        "grid_cal_pitch_y": 0.995
+      }
     },
     {
       "id": "grass_puzzle",
@@ -26,45 +30,15 @@
       "crop_x": 5,
       "crop_y": 7,
       "default_rotation": 0,
-      "auto_align_default": true,
       "export_width_cm": 66,
       "piece_dirs": [
         "media/pieces/grass_puzzle"
       ],
       "matcher_overrides": {
-        "coarse_factor": 0.5,
-        "preserve_edges_coarse": true,
-        "parallel_matching": true,
-        "binarize_blur_ksz": null,
-        "resize_rethreshold": true,
-        "match_blur_ksz": null,
-        "mask_mode": "hsv",
-        "mask_hsv_ranges": [
-          [
-            [
-              35,
-              30,
-              30
-            ],
-            [
-              90,
-              255,
-              255
-            ]
-          ],
-          [
-            [
-              0,
-              0,
-              0
-            ],
-            [
-              180,
-              255,
-              60
-            ]
-          ]
-        ]
+        "grid_cal_offset_x": -0.26,
+        "grid_cal_offset_y": 4.47,
+        "grid_cal_pitch_x": 0.9939,
+        "grid_cal_pitch_y": 0.991
       }
     }
   ]

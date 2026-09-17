@@ -1,22 +1,23 @@
-FROM nvidia/cuda:12.3.2-cudnn9-runtime-ubuntu22.04
+# CPU deployment image: the committed pipeline is OpenCV-on-CPU (the Torch
+# backend is a parity seam, not a speed path — see docs/architecture.md).
+FROM python:3.12-slim
 
-RUN apt update && apt install -y python3 python3-pip
-RUN pip install uv
+# opencv-python-headless needs glib (no libGL required).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-
-COPY pyproject.toml uv.lock ./
-RUN uv sync --extra gpu --no-install-project
-
-RUN .venv/bin/python - << 'EOF'
-from rembg import new_session
-new_session("isnet-general-use")
-new_session("birefnet-dis")
-print("Rembg models downloaded successfully")
-EOF
-
 COPY . .
-RUN uv pip install -e .
 
-ENTRYPOINT ["/app/.venv/bin/python", "-u", "app.py"]
-CMD ["--ai-seg", "--accessible"]
+RUN pip install --no-cache-dir -e .
+
+# The public Space does not need root at runtime. Its home remains writable for
+# Gradio's bounded cache while the root-owned application checkout stays
+# read-only to the service account.
+RUN useradd --create-home --uid 10001 appuser
+USER appuser
+
+EXPOSE 7860
+ENTRYPOINT ["python", "-u", "-m", "wcmbot.app.main"]
+CMD ["--accessible"]
