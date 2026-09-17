@@ -22,6 +22,9 @@ from eval.harness import (
     run_multipiece,
     run_singles,
 )
+from wcmbot.imaging import load_bgr
+from wcmbot.pipeline import find_piece, prepare_registered_template
+from wcmbot.templates import load_template_registry
 
 RECORD = load_gate_record()
 
@@ -90,4 +93,23 @@ def test_overall_gate_passes(verdict, singles_results):
     assert verdict["passed"], (
         f"gate verdict FAIL: {verdict}; singles misses: "
         f"{_singles_misses(singles_results)}"
+    )
+
+
+@pytest.mark.e2e
+def test_sample_default_180_rotation_maps_a_known_piece(singles_results):
+    """The app's sample template defaults to 180°, while the frozen singles
+    are measured at 0°. Pin the real image/frame transform, not only grid math.
+    """
+    case = next(
+        r.case for r in singles_results if r.case.template_id == "sample_puzzle"
+    )
+    spec = load_template_registry().get(case.template_id)
+    cfg, prepared = prepare_registered_template(spec, rotation=spec.default_rotation)
+    payload = find_piece(load_bgr(str(spec.piece_dirs[0] / case.piece)), prepared, cfg)
+    top = payload.matches[0]
+    assert (top.row, top.col, top.rot) == (
+        spec.rows + 1 - case.row,
+        spec.cols + 1 - case.col,
+        (case.rot + 180) % 360,
     )

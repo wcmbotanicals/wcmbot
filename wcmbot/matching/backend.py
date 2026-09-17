@@ -98,7 +98,12 @@ class TorchBackend:
         hit = self._field_cache.get(id(field))
         if hit is not None and hit[0] is field:
             return hit[1], hit[2]
-        f = torch.from_numpy(np.ascontiguousarray(field, dtype=np.float32))
+        field_array = np.ascontiguousarray(field, dtype=np.float32)
+        if not field_array.flags.writeable:
+            # torch.from_numpy requires writable storage even though matching
+            # treats the cached field as read-only.
+            field_array = field_array.copy()
+        f = torch.from_numpy(field_array)
         f = f.to(device)[None, None]
         ff = f * f
         if field.size >= self._CACHE_MIN_PX:

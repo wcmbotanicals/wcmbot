@@ -88,6 +88,12 @@ _DEDUP_MIN_PX = 12.0
 _DEDUP_FRAC = 0.25
 
 
+def _immutable_array(array: np.ndarray) -> np.ndarray:
+    """Own an ndarray through immutable bytes so WRITEABLE cannot be reset."""
+    source = np.ascontiguousarray(array)
+    return np.frombuffer(source.tobytes(), dtype=source.dtype).reshape(source.shape)
+
+
 def _run_parallel(tasks: list[Callable[[], list]]) -> list[list]:
     """Run independent eval tasks on a thread pool, returning their results
     in **submission order**.
@@ -192,11 +198,13 @@ class ClassicalEngine:
         # get_engine memoizes engines in a weak-keyed cache per template, and a
         # value->key strong reference would pin every entry forever.
         self.grid = template.grid
-        self.field = representation.template_field(template.rgb)
+        self.field = _immutable_array(representation.template_field(template.rgb))
         # The coarse pyramid level + its grid, built once per engine. The
         # coarse grid scales by the ACTUAL per-axis ratios (rounding-safe),
         # so coarse proximity values (dimensionless) match full-res ones.
-        self.coarse_field = representation.coarse_field(self.field, _COARSE_FACTOR)
+        self.coarse_field = _immutable_array(
+            representation.coarse_field(self.field, _COARSE_FACTOR)
+        )
         fh, fw = self.field.shape[:2]
         ch, cw = self.coarse_field.shape[:2]
         self._coarse_ratio = (cw / fw, ch / fh)

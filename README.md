@@ -108,11 +108,11 @@ uv run python -m wcmbot.app.main --gpu
    finishes (a running solve owns its results)
 3. **Read the placement** — row/column/rotation per piece, with a colour-coded
    table and numbered outlines on the template in batch mode
-4. **Confirm visually** — each piece is shown rotated next to a tight,
-   outline-only zoom of its matched region
-5. **Cycle candidates** — per-piece Prev/Next controls step through the ranked
-   alternatives; diagnostic panels (mask + correlation imagery) are available
-   for single-piece mode
+4. **Confirm visually** — every piece appears as soon as it is solved, rotated
+   next to a borderless, outline-only crop of its matched region
+5. **Cycle candidates** — each piece's Prev/Next controls sit directly below
+   its confirmation and step through the ranked alternatives; diagnostic panels
+   (mask + correlation imagery) are available for single-piece mode
 
 ### Running with Docker
 
@@ -122,7 +122,7 @@ docker run -p 7860:7860 wcmbot
 ```
 
 The image is CPU-only (the committed pipeline is OpenCV-on-CPU; ~1 s per
-piece) and runs in accessible mode by default.
+piece) and runs as a non-root user in accessible mode by default.
 
 ### Exporting template grids
 
@@ -155,6 +155,10 @@ pipeline is the reference deployment. Releases sync automatically: pushing a
 `v*` tag runs `.github/workflows/hfsync.yml`. CI's `core-deps` job reproduces
 the Space install (Python 3.12, `requirements.txt`, gradio pinned to the
 README's `sdk_version`) and runs the non-browser suite on it.
+
+The public app accepts image uploads up to 25 MB / 50 megapixels and at most
+128 detected regions per batch. Solve work is serialized with a three-request
+waiting queue. Inactive session/cache data expires after 15 minutes.
 
 ## Testing
 

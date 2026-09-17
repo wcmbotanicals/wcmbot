@@ -1,8 +1,9 @@
 """App callbacks: solving + candidate navigation over the typed session state.
 
-Every callback returns (or yields, for the streamed batch solve) the same
-fixed :data:`OUTPUT_FIELDS` tuple — session state plus the derived views.
-That single small contract replaces the legacy 127-element output tuples.
+Solve and frame callbacks return (or yield) the same fixed
+:data:`OUTPUT_FIELDS` tuple — session state plus the derived views. Candidate
+buttons update only their five affected views. Both contracts stay small and
+replace the legacy 127-element output tuples.
 
 :class:`AppRuntime` owns the template registry and a prepared-template cache
 keyed by ``(template_id, rotation)``; holding strong references keeps the
@@ -12,14 +13,17 @@ prepared template).
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import cv2
+import pillow_heif
+from PIL import Image, UnidentifiedImageError
 
 from ..config import MatcherConfig
-from ..imaging import is_heif, load_bgr
+from ..imaging import is_heif, limit_pixels, load_bgr
 from ..multipiece import find_multipiece_regions, iter_region_crops
 from ..payload import PreparedTemplate
 from ..pipeline import find_piece, prepare_registered_template
@@ -29,13 +33,53 @@ from . import views
 from .state import PieceSolve, SolveSession
 
 # Quality of the JPEG an undisplayable upload is transcoded to (visually
-# lossless; the solve downsamples to its working resolution regardless).
+# lossless at the public app's bounded working resolution).
 TRANSCODE_JPEG_QUALITY = 95
+TRANSCODE_MAX_PIXELS = 6_000_000
+
+# Public Space resource limits. Gradio applies the byte cap before callbacks;
+# validate_upload repeats it and checks dimensions from the image header so
+# direct callback use and HEIF transcoding have the same boundary.
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_UPLOAD_PIXELS = 50_000_000
+MAX_MULTIPIECE_REGIONS = 128
+
+logger = logging.getLogger(__name__)
 
 # The one output contract shared by every callback and the interface wiring:
-# (session, location_md, summary_md, template_img, overview_img, pair_img,
-#  diag_piece, diag_piece_mask, diag_piece_field, diag_template_field).
-OUTPUT_FIELDS = 10
+# (session, location_md, summary_md, template_img, overview_img, diag_piece,
+#  diag_piece_mask, diag_piece_field, diag_template_field). Placement
+# confirmations react directly to the streamed session state.
+OUTPUT_FIELDS = 9
+
+
+class UploadValidationError(ValueError):
+    """An upload is invalid or exceeds the public service limits."""
+
+
+def validate_upload(piece_path: str) -> None:
+    """Reject oversized/invalid uploads before OpenCV performs a full decode."""
+    path = Path(piece_path)
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise UploadValidationError("upload is not readable") from exc
+    if size > MAX_UPLOAD_BYTES:
+        raise UploadValidationError(
+            f"upload exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit"
+        )
+    try:
+        if is_heif(piece_path):
+            width, height = pillow_heif.open_heif(path).size
+        else:
+            with Image.open(path) as image:
+                width, height = image.size
+    except (OSError, ValueError, UnidentifiedImageError) as exc:
+        raise UploadValidationError("upload is not a supported image") from exc
+    if width <= 0 or height <= 0 or width * height > MAX_UPLOAD_PIXELS:
+        raise UploadValidationError(
+            f"image exceeds the {MAX_UPLOAD_PIXELS // 1_000_000} megapixel limit"
+        )
 
 
 @dataclass
@@ -78,19 +122,19 @@ def browser_displayable_upload(piece_path: str | None) -> str | None:
     Pillow opener) passes it through, the solve decodes it, but Chrome and
     Firefox render a broken image in the upload box. The interface swaps the
     upload for this copy before solving, so preview and solve see the same
-    pixels. Returns None for displayable uploads and for unreadable ones —
-    the solve then reports the read error on its own boundary."""
-    if not piece_path or not is_heif(piece_path):
+    pixels. Returns None for an already-displayable upload. Invalid uploads
+    raise for the interface's stable rejection boundary."""
+    if not piece_path:
         return None
-    try:
-        image_bgr = load_bgr(piece_path)
-    except Exception:
+    validate_upload(piece_path)
+    if not is_heif(piece_path):
         return None
+    image_bgr = limit_pixels(load_bgr(piece_path), TRANSCODE_MAX_PIXELS)
     out = Path(piece_path).with_suffix(".jpg")
     if not cv2.imwrite(
         str(out), image_bgr, [cv2.IMWRITE_JPEG_QUALITY, TRANSCODE_JPEG_QUALITY]
     ):
-        return None
+        raise UploadValidationError("could not create a browser preview")
     return str(out)
 
 
@@ -113,7 +157,6 @@ def render_outputs(
         views.summary_markdown(session),
         views.template_view(template, show_grid, session),
         session.overview_rgb if session is not None else None,
-        views.pairs_view(session),
         *(diag[key] for key in DIAGNOSTIC_KEYS),
     )
 
@@ -150,9 +193,11 @@ def solve(
     start = time.perf_counter()
 
     try:
+        validate_upload(piece_path)
         image_bgr = load_bgr(piece_path)
-    except Exception as exc:
-        session.error = f"Could not read the upload: {exc}"
+    except Exception:
+        logger.exception("Upload validation or decode failed")
+        session.error = "Could not read the upload. Check its format and size."
         session.done = True
         yield render_outputs(runtime, session, template_id, rotation, show_grid)
         return
@@ -161,8 +206,11 @@ def solve(
         session.total_expected = 1
         try:
             piece = PieceSolve(index=1, payload=find_piece(image_bgr, template, cfg))
-        except Exception as exc:
-            piece = PieceSolve(index=1, payload=None, error=str(exc))
+        except Exception:
+            logger.exception("Single-piece solve failed")
+            piece = PieceSolve(
+                index=1, payload=None, error="Could not solve this piece."
+            )
         session.pieces.append(piece)
         session.elapsed_s = time.perf_counter() - start
         session.done = True
@@ -171,14 +219,23 @@ def solve(
 
     try:
         regions = find_multipiece_regions(image_bgr, cfg)
-    except Exception as exc:
-        session.error = f"Piece detection failed: {exc}"
+    except Exception:
+        logger.exception("Multipiece detection failed")
+        session.error = "Piece detection failed. Check the photo and try again."
         session.done = True
         yield render_outputs(runtime, session, template_id, rotation, show_grid)
         return
     session.total_expected = len(regions)
     if not regions:
         session.error = "No pieces detected in the image."
+        session.done = True
+        yield render_outputs(runtime, session, template_id, rotation, show_grid)
+        return
+    if len(regions) > MAX_MULTIPIECE_REGIONS:
+        session.error = (
+            f"Detected {len(regions)} regions; the public batch limit is "
+            f"{MAX_MULTIPIECE_REGIONS}. Split the photo into smaller batches."
+        )
         session.done = True
         yield render_outputs(runtime, session, template_id, rotation, show_grid)
         return
@@ -191,8 +248,14 @@ def solve(
             piece = PieceSolve(
                 index=idx, payload=find_piece(crop_bgr, template, cfg), region=region
             )
-        except Exception as exc:
-            piece = PieceSolve(index=idx, payload=None, region=region, error=str(exc))
+        except Exception:
+            logger.exception("Batch solve failed for piece %d", idx)
+            piece = PieceSolve(
+                index=idx,
+                payload=None,
+                region=region,
+                error="Could not solve this piece.",
+            )
         session.pieces.append(piece)
         session.elapsed_s = time.perf_counter() - start
         session = replace(session)
@@ -213,7 +276,27 @@ def reject_upload(
     callback runs, so no callback can catch it and report it on the session
     boundary — the interface calls this from that step's ``.failure``."""
     session = SolveSession(multipiece=bool(multipiece), done=True)
-    session.error = "Could not read the upload: not a supported image file."
+    session.error = "Could not read the upload. Check its format and size."
+    return render_outputs(runtime, session, template_id, int(rotation), show_grid)
+
+
+def fail_solve(
+    runtime: AppRuntime,
+    session: SolveSession | None,
+    multipiece: bool,
+    template_id: str,
+    rotation: int,
+    show_grid: bool,
+) -> tuple:
+    """Replace an interrupted/failed stream with a stable public error view."""
+    if session is None:
+        session = SolveSession(multipiece=bool(multipiece))
+    else:
+        session = replace(session)
+    session.done = True
+    session.error = (
+        "The solve did not complete. Try again or split the photo into a smaller batch."
+    )
     return render_outputs(runtime, session, template_id, int(rotation), show_grid)
 
 
@@ -226,14 +309,30 @@ def cycle_candidate(
     rotation: int,
     show_grid: bool,
 ) -> tuple:
-    """Advance one piece's shown candidate by ``step`` and re-render."""
+    """Advance one piece and return the views affected by that selection.
+
+    The shared ``PieceSolve`` is mutated in place, so an in-flight solve keeps
+    the choice on its later yields. Deliberately do not return the whole
+    session: a concurrent callback must not overwrite a newer streamed
+    session snapshot (notably its final ``done``/elapsed fields).
+    """
+    selected: PieceSolve | None = None
     if session is not None:
         for piece in session.pieces:
             if piece.index == piece_index:
                 piece.cycle(step)
+                selected = piece
                 break
-        session = replace(session)
-    return render_outputs(runtime, session, template_id, int(rotation), show_grid)
+    _, template = runtime.prepared(template_id, int(rotation))
+    return (
+        views.location_markdown(session),
+        views.summary_markdown(session),
+        views.template_view(template, show_grid, session),
+        views.piece_confirmation_view(selected) if selected is not None else None,
+        views.piece_confirmation_markdown(selected)
+        if selected is not None
+        else views.PROMPT_DETAILS,
+    )
 
 
 def reset_session(

@@ -58,10 +58,14 @@ jobs:
         run: |
           uv sync --extra dev
 
-      # Step 5: Run linting with Ruff
+      # Step 5: Enforce formatting and linting with Ruff
+      - name: Run Ruff format checks
+        run: |
+          uv run ruff format --check .
+
       - name: Run Ruff lint checks
         run: |
-          uv run ruff check
+          uv run ruff check .
 
       # Step 6: Install Playwright's Chromium (+ its system libraries) for the
       # browser smoke (tests/test_browser.py)

@@ -101,7 +101,7 @@ class MultipieceRegion:
         )
 
 
-@dataclass(slots=True, eq=False, weakref_slot=True)
+@dataclass(frozen=True, slots=True, eq=False, weakref_slot=True)
 class PreparedTemplate:
     """A template prepared **once** for matching: border-cropped + cardinally
     rotated RGB plus its grid registration. Representation-independent — the
@@ -124,6 +124,17 @@ class PreparedTemplate:
     rgb: np.ndarray  # cropped + rotated template, RGB
     grid: GridRegistration
     prep_key: tuple | None = None
+
+    def __post_init__(self) -> None:
+        # Matching engines are cached by this object's identity. Own an
+        # immutable buffer so that identity cannot acquire stale pixels.
+        source = np.ascontiguousarray(self.rgb)
+        if source.dtype.hasobject:
+            raise TypeError("PreparedTemplate.rgb cannot use an object dtype")
+        # A bytes-backed ndarray cannot have WRITEABLE re-enabled, unlike an
+        # owning array whose flag a caller can simply flip back to True.
+        rgb = np.frombuffer(source.tobytes(), dtype=source.dtype).reshape(source.shape)
+        object.__setattr__(self, "rgb", rgb)
 
     @property
     def shape(self) -> tuple[int, int]:

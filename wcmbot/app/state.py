@@ -36,9 +36,8 @@ class PieceSolve:
     region: MultipieceRegion | None = None
     match_index: int = 0
     error: str | None = None
-    # Presentation cache: the rendered placement pair for the current
-    # match_index (rebuilding every streamed yield would redo O(pieces²) work
-    # across a batch). Owned/refreshed by app.views.
+    # Presentation cache for the current candidate: streamed layout updates
+    # reuse the pixels for confirmations already on screen.
     pair_rgb: np.ndarray | None = None
 
     @property

@@ -180,10 +180,11 @@ tests/               # test_contracts.py (live pins), test_functional.py (the li
 - **Session ownership in the app** → a running solve stream owns its session:
   `interface.py`'s (queued) lock step disables upload/solve/template/rotation/
   grid controls and clears the session (stale candidate buttons re-render
-  away; new ones render inert until done); the unlock hangs off the solve
-  step's `.then` AND `.failure`. Gradio cancellation is cooperative, so no
-  frame change may interleave with a stream — the lock is the one mechanism
-  (the Wave-3 render-side frame pin was deleted as unreachable).
+  away); the unlock hangs off the solve step's `.then` AND `.failure`. Gradio
+  cancellation is cooperative, so no frame change may interleave with a
+  stream. Confirmations for completed pieces accumulate immediately and their
+  candidate controls remain live; those callbacks mutate only their shared
+  `PieceSolve` and affected views, never write a stale whole-session snapshot.
 - **Template rotations** → `pipeline.prepare_template` enforces
   `geometry.TEMPLATE_ROTATIONS` (0/180) and the registry rejects any other
   `default_rotation`; consumers never re-check. **Registered template →
@@ -299,7 +300,8 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   follow-ups: cell-filling export labels, HEIC uploads, a piece-relative
   multipiece speck floor (the frame-fraction floor capped pieces per photo).
   See Progress.
-- **5 — Grand review:** fresh-eyes multi-model review of the whole codebase.
+- **5 — Grand review: DONE.** Fresh-eyes multi-model report, one main-agent
+  fix pass, then a final single-model audit; gate held at 71. See Progress.
 - **6 — Post-mortem & polish:** plan-vs-shipped, lessons learned, README/FEATURES.
 - **Merge (after 6) — keep a `legacy` branch (user note):** before merging
   `rebuild` into `main`, branch the pre-merge `main` as `legacy` and push it,
@@ -894,3 +896,52 @@ policy) and one harness-derived tune:
   region area (every repo photo: pieces 0.83–1.19×, the one speck 0.002× —
   any floor in [0.01, 0.8] is identical). Mosaic 2×2: 0 → 112/112 detected;
   the cap itself stays (see Open risks for the measured capacity).
+
+**Wave 5 — Grand review (DONE; gate 71 held).** Core, app/deployment and
+quality/release audits were reported before one main-agent fix pass; a final
+single-model review then drove the last fail-closed and concurrency fixes:
+
+- *Core contracts/correctness:* direct dataclass construction now enforces and
+  canonicalizes every config domain (including hash-safe sequence/numpy
+  scalars, finite values and bool rejection); `PreparedTemplate` and cached
+  representation fields use genuinely immutable bytes-backed arrays, so an
+  identity-keyed engine cannot silently go stale. Expanded arbitrary-angle
+  rotation uses pixel-centre geometry + outward-rounded extents (negative
+  angles included), and 180° grid calibration uses the discrete pixel map
+  `(x,y) -> (W-1-x,H-1-y)`; a live default-180 sample solve pins the result.
+  Multipiece foreground detection now dispatches through the selected
+  segmenter too — explicit `rembg` selection no longer silently runs the
+  classical detector.
+- *Public/multi-user app boundary:* uploads are capped at 25 MB / 50 MP before
+  decode, HEIF preview transcodes are capped to the 6 MP working resolution,
+  batches stop at 128 detected regions, errors are logged server-side but
+  sanitized in the UI, and interrupted/timed-out streams become a finished
+  retry/split-batch error rather than a permanent "Solving" state. All Gradio
+  endpoints are private/queue-only; solve work has one global concurrency
+  lane, a three-request queue, 180 s deadline, bounded thread/session/cache
+  settings and 15-minute expiry. Browser tests pin the direct-HTTP rejection.
+- *Placement review (user follow-up):* the focused-only confirmation was
+  reverted. Confirmations accumulate as each piece finishes with no pagination
+  or count limit; each candidate switcher and its score/details sit directly
+  beneath that piece and remain usable while later pieces solve. Candidate
+  callbacks mutate the shared `PieceSolve` and only five affected views — they
+  never write a stale whole-session snapshot over a newer stream yield. The
+  matched-region crop has zero decorative border, so both halves display at
+  the same scale. The live browser test checks an in-progress candidate change
+  and all 25 retained image sources.
+- *Deployment/release hygiene:* Docker runs as an unprivileged user over a
+  root-owned app tree and a strict allow-list context (host bytecode excluded).
+  Wheels carry only the four runtime media assets and load them after
+  relocation. HF sync no longer executes a network-fetched installer, scopes
+  its token to the push step and uses ordinary sub-limit blobs. CI now enforces
+  formatting as well as lint; export DPI, setup examples and stale algorithm
+  claims were corrected.
+- *Gate fail-closed:* the score anchor now requires a present, exact-coverage,
+  duplicate-free, finite baseline; current `ok` scores must be finite even
+  when the anchor is deliberately skipped. Missing/invalid baselines are
+  accepted only for an explicit full `--freeze-baseline` bootstrap; negative
+  jitter is rejected. Contract tests cover each path.
+- *Verified:* `ruff format` + `ruff check` clean; full pytest **194 passed, 1
+  skipped** (including Playwright, relocatable-wheel and deployment tests);
+  full harness **PASS 71** = 20/20 singles + 25/25 + 26/28 multipiece, tab
+  floor and baseline anchor green (mean single 0.58 s; grids 4.7/5.2 s).

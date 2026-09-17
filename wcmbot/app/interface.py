@@ -21,6 +21,14 @@ from .state import SolveSession
 
 MULTIPIECE_DEFAULT = True
 SHOW_GRID_DEFAULT = True
+SESSION_TTL_SECONDS = 15 * 60
+CACHE_DELETE_INTERVAL_SECONDS = 5 * 60
+CACHE_MAX_AGE_SECONDS = 15 * 60
+SOLVE_CONCURRENCY_ID = "public-solve"
+SOLVE_TIME_LIMIT_SECONDS = 180
+QUEUE_MAX_SIZE = 3
+
+assert QUEUE_MAX_SIZE * SOLVE_TIME_LIMIT_SECONDS < CACHE_MAX_AGE_SECONDS
 
 
 def build_interface(runtime: AppRuntime) -> gr.Blocks:
@@ -32,14 +40,17 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
     initial_view = views.template_view(initial_template, SHOW_GRID_DEFAULT, None)
 
     # Gradio 6: the theme is a launch() parameter — main.py passes it there.
-    with gr.Blocks(title=f"🧩 WCMBot v{__version__}") as demo:
+    with gr.Blocks(
+        title=f"🧩 WCMBot v{__version__}",
+        delete_cache=(CACHE_DELETE_INTERVAL_SECONDS, CACHE_MAX_AGE_SECONDS),
+    ) as demo:
         gr.Markdown(views.header_markdown(__version__))
 
         # Random advertisement banner per session (key feature).
         ad_banner = gr.HTML()
-        demo.load(fn=ads.random_ad, outputs=[ad_banner])
+        demo.load(fn=ads.random_ad, outputs=[ad_banner], api_visibility="private")
 
-        session = gr.State(None)
+        session = gr.State(None, time_to_live=SESSION_TTL_SECONDS)
 
         with gr.Row():
             with gr.Column(scale=1):
@@ -47,6 +58,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                 piece_input = gr.Image(
                     label="Puzzle piece photo",
                     type="filepath",
+                    image_mode=None,
                     sources=["upload", "clipboard"],
                     height=300,
                     elem_id="piece-input",
@@ -116,53 +128,76 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                     elem_id="template-view",
                 )
 
-        with gr.Row():
-            with gr.Column(scale=3):
-                gr.Markdown("### Placement confirmation (piece vs matched region)")
-                pair_img = gr.Image(
-                    type="numpy",
-                    interactive=False,
-                    show_label=False,
-                    elem_id="pair-view",
-                )
-            with gr.Column(scale=1, elem_id="candidates"):
-                gr.Markdown("### Per-piece candidates")
+        with gr.Column(elem_id="pair-view"):
+            gr.Markdown("### Placement confirmations (piece vs matched region)")
 
-                @gr.render(inputs=[session])
-                def piece_controls(sess: SolveSession | None):
-                    if sess is None or not sess.solved_pieces:
-                        gr.Markdown("Candidate controls appear after a solve.")
-                        return
-                    for piece in sess.solved_pieces:
-                        total = len(piece.payload.matches)
-                        with gr.Group():
-                            gr.Markdown(
-                                f"**Piece {piece.index}** — candidate "
-                                f"{piece.match_index + 1}/{total}"
-                            )
-                            if total <= 1:
-                                continue
-                            with gr.Row():
-                                for label, step in (("◀ Prev", -1), ("Next ▶", 1)):
-                                    # Inert until the stream ends (see the
-                                    # stream-lock note below).
-                                    gr.Button(
-                                        label, size="sm", interactive=sess.done
-                                    ).click(
-                                        fn=partial(
-                                            callbacks.cycle_candidate,
-                                            runtime,
-                                            piece.index,
-                                            step,
-                                        ),
-                                        inputs=[
-                                            session,
-                                            template_dd,
-                                            rotation_dd,
-                                            show_grid_cb,
-                                        ],
-                                        outputs=outputs,
-                                    )
+            @gr.render(
+                inputs=[session],
+                concurrency_limit=1,
+                concurrency_id="confirmation-render",
+                trigger_mode="always_last",
+                show_progress="hidden",
+            )
+            def placement_confirmations(sess: SolveSession | None):
+                if sess is None or not sess.solved_pieces:
+                    gr.Markdown(
+                        "Placement confirmations appear after a solve.",
+                        key="confirmation-empty",
+                        preserved_by_key=[],
+                    )
+                    return
+
+                for piece in sess.solved_pieces:
+                    total = len(piece.payload.matches)
+                    piece_key = ("confirmation-piece", piece.index)
+                    with gr.Group(
+                        elem_id=f"confirmation-piece-{piece.index}", key=piece_key
+                    ):
+                        piece_image = gr.Image(
+                            value=views.piece_confirmation_view(piece),
+                            type="numpy",
+                            interactive=False,
+                            show_label=False,
+                            key=(*piece_key, "image"),
+                            preserved_by_key=[],
+                        )
+                        piece_details = gr.Markdown(
+                            views.piece_confirmation_markdown(piece),
+                            key=(*piece_key, "details"),
+                            preserved_by_key=[],
+                        )
+                        if total <= 1:
+                            continue
+                        with gr.Row(key=(*piece_key, "controls")):
+                            for label, step in (("◀ Prev", -1), ("Next ▶", 1)):
+                                candidate_button = gr.Button(
+                                    label,
+                                    size="sm",
+                                    key=(*piece_key, "button", step),
+                                )
+                                candidate_button.click(
+                                    fn=partial(
+                                        callbacks.cycle_candidate,
+                                        runtime,
+                                        piece.index,
+                                        step,
+                                    ),
+                                    inputs=[
+                                        session,
+                                        template_dd,
+                                        rotation_dd,
+                                        show_grid_cb,
+                                    ],
+                                    outputs=[
+                                        location_md,
+                                        summary_md,
+                                        template_img,
+                                        piece_image,
+                                        piece_details,
+                                    ],
+                                    api_visibility="private",
+                                    key=(*piece_key, "click", step),
+                                )
 
         diag_row = gr.Row(visible=False, elem_id="diagnostics")
         with diag_row:
@@ -186,7 +221,6 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
             summary_md,
             template_img,
             overview_img,
-            pair_img,
             diag_piece,
             diag_mask,
             diag_piece_field,
@@ -205,14 +239,16 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
         # is cooperative: a cancelled stream still delivers the yield already
         # computing on its worker thread (the Wave-4 browser smoke caught one
         # landing ~0.5 s AFTER a frame reset, leaving an old-frame table stuck
-        # under the new dropdown value). So nothing that re-frames, re-renders
-        # or re-solves a session may interleave with a stream:
+        # under the new dropdown value). So nothing that re-frames or re-solves
+        # a session may interleave with a stream. Candidate changes for pieces
+        # already solved remain live; they mutate those shared PieceSolve
+        # records, which subsequent stream yields retain:
         # - the lock step disables those controls AND clears the session, so
         #   the previous solve's candidate buttons are re-rendered away rather
-        #   than staying live under the new photo (new ones render inert until
-        #   the session is done). It is QUEUED on purpose: a State written by a
-        #   queue-free event does not fire gr.render, so the stale buttons
-        #   survived until the stream's first yield (browser-test measured);
+        #   than staying live under the new photo. It is QUEUED on purpose: a
+        #   State written by a queue-free event does not fire gr.render, so the
+        #   stale buttons survived until the stream's first yield (browser-test
+        #   measured);
         # - a HEIC upload is swapped for a JPEG copy before the solve (browsers
         #   other than Safari cannot preview HEIC); a no-op for anything else;
         # - the unlock hangs off `.failure` as well as `.then` — Gradio 6 skips
@@ -224,7 +260,10 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
         stream_locked = [piece_input, solve_btn, template_dd, rotation_dd, show_grid_cb]
 
         def _begin_stream() -> list:
-            return [*(gr.update(interactive=False) for _ in stream_locked), None]
+            return [
+                *(gr.update(interactive=False) for _ in stream_locked),
+                None,
+            ]
 
         def _end_stream() -> list:
             return [gr.update(interactive=True) for _ in stream_locked]
@@ -236,22 +275,61 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
         def _reject_upload(*frame) -> list:
             return [*_end_stream(), *callbacks.reject_upload(runtime, *frame)]
 
+        def _fail_solve(current_session, *frame) -> list:
+            failed = callbacks.fail_solve(runtime, current_session, *frame)
+            return [*_end_stream(), *failed]
+
         solve_fn = partial(callbacks.solve, runtime)
         for trigger in (piece_input.upload, solve_btn.click):
             transcoding = trigger(
-                fn=_begin_stream, outputs=[*stream_locked, session]
-            ).then(fn=_displayable_upload, inputs=piece_input, outputs=piece_input)
+                fn=_begin_stream,
+                outputs=[*stream_locked, session],
+                api_visibility="private",
+                concurrency_id=SOLVE_CONCURRENCY_ID,
+                concurrency_limit=1,
+            ).then(
+                fn=_displayable_upload,
+                inputs=piece_input,
+                outputs=piece_input,
+                api_visibility="private",
+                concurrency_id=SOLVE_CONCURRENCY_ID,
+                concurrency_limit=1,
+            )
             transcoding.failure(
                 fn=_reject_upload,
                 inputs=[multipiece_cb, template_dd, rotation_dd, show_grid_cb],
                 outputs=[*stream_locked, *outputs],
                 queue=False,
+                api_visibility="private",
             )
             solving = transcoding.then(
-                fn=solve_fn, inputs=solve_inputs, outputs=outputs
+                fn=solve_fn,
+                inputs=solve_inputs,
+                outputs=outputs,
+                api_visibility="private",
+                concurrency_id=SOLVE_CONCURRENCY_ID,
+                concurrency_limit=1,
+                time_limit=SOLVE_TIME_LIMIT_SECONDS,
             )
-            solving.then(fn=_end_stream, outputs=stream_locked, queue=False)
-            solving.failure(fn=_end_stream, outputs=stream_locked, queue=False)
+            solving.then(
+                fn=_end_stream,
+                outputs=stream_locked,
+                queue=False,
+                api_visibility="private",
+            )
+            solving.failure(
+                fn=_fail_solve,
+                inputs=[
+                    session,
+                    multipiece_cb,
+                    template_dd,
+                    rotation_dd,
+                    show_grid_cb,
+                ],
+                outputs=[*stream_locked, *outputs],
+                queue=False,
+                api_visibility="private",
+            )
 
         def _on_template_change(template_id: str, show_grid: bool):
             spec = registry.get(template_id)
@@ -262,32 +340,44 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                 ),
             )
 
+        def _on_rotation_change(template_id: str, rotation: int, show_grid: bool):
+            return callbacks.reset_session(runtime, template_id, rotation, show_grid)
+
         # Frame changes reset the session (they cannot fire mid-stream — the
         # stream lock above — so no path draws old placements on a new frame).
         template_dd.change(
             fn=_on_template_change,
             inputs=[template_dd, show_grid_cb],
             outputs=[rotation_dd, *outputs],
+            api_visibility="private",
         )
         rotation_dd.change(
-            fn=partial(callbacks.reset_session, runtime),
+            fn=_on_rotation_change,
             inputs=[template_dd, rotation_dd, show_grid_cb],
             outputs=outputs,
+            api_visibility="private",
         )
         show_grid_cb.change(
             fn=partial(callbacks.refresh_views, runtime),
             inputs=[session, template_dd, rotation_dd, show_grid_cb],
             outputs=outputs,
+            api_visibility="private",
         )
         multipiece_cb.change(
             fn=lambda on: (gr.update(visible=on), gr.update(visible=on)),
             inputs=[multipiece_cb],
             outputs=[overview_header, overview_img],
+            api_visibility="private",
         )
         diag_cb.change(
             fn=lambda on: gr.update(visible=on),
             inputs=[diag_cb],
             outputs=[diag_row],
+            api_visibility="private",
         )
 
-    return demo
+    return demo.queue(
+        api_open=False,
+        max_size=QUEUE_MAX_SIZE,
+        default_concurrency_limit=1,
+    )

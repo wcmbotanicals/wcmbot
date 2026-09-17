@@ -99,10 +99,10 @@ def test_register_grid_rejects_bad_shape():
 
 # --- calibration rotation (registry values are fit in the 0° frame) --------- #
 def test_rotate_calibration_identity_is_rotation_invariant():
-    for rotation in (0, 180):
-        assert rotate_calibration(GridCalibration(), rotation, (280, 360)) == (
-            GridCalibration()
-        )
+    assert rotate_calibration(GridCalibration(), 0, (280, 360)) == GridCalibration()
+    assert rotate_calibration(GridCalibration(), 180, (280, 360)) == GridCalibration(
+        offset_x=-1, offset_y=-1
+    )
     with pytest.raises(ValueError, match="rotation"):
         rotate_calibration(GridCalibration(), 90, (280, 360))
 
@@ -110,17 +110,17 @@ def test_rotate_calibration_identity_is_rotation_invariant():
 def test_rotate_calibration_180_sample_puzzle_values():
     # The shipped sample_puzzle calibration on its actual cropped extent: at
     # 180° (its registry default_rotation) the grid-box far corner becomes the
-    # new origin — offset' = extent·(1 − pitch) − offset per axis.
+    # new origin — offset' = extent·(1 − pitch) − offset − 1 per axis.
     cal = GridCalibration(offset_x=9.25, offset_y=4.74, pitch_x=0.9917, pitch_y=0.995)
     out = rotate_calibration(cal, 180, (1260, 1620))
-    assert out.offset_x == pytest.approx(1620 * (1 - 0.9917) - 9.25)  # ~4.20
-    assert out.offset_y == pytest.approx(1260 * (1 - 0.995) - 4.74)  # ~1.56
+    assert out.offset_x == pytest.approx(1620 * (1 - 0.9917) - 9.25 - 1)
+    assert out.offset_y == pytest.approx(1260 * (1 - 0.995) - 4.74 - 1)
     assert (out.pitch_x, out.pitch_y) == (cal.pitch_x, cal.pitch_y)
 
 
 def test_rotate_calibration_180_cell_centre_invariance():
     # The physical invariant: cell (r, c)'s centre in the 0° frame, mapped
-    # through the 180° point map (x, y) -> (W - x, H - y), must equal cell
+    # through the 180° pixel map (x, y) -> (W-1-x, H-1-y), must equal cell
     # (rows+1-r, cols+1-c)'s centre in the 180°-registered grid.
     h, w = 280, 360
     overrides = {
@@ -138,7 +138,7 @@ def test_rotate_calibration_180_cell_centre_invariance():
     for r, c in [(1, 1), (14, 18), (28, 36), (5, 30)]:
         x0, y0 = reg0.cell_center(r, c)
         x1, y1 = reg180.cell_center(reg0.rows + 1 - r, reg0.cols + 1 - c)
-        assert (w - x0, h - y0) == pytest.approx((x1, y1))
+        assert (w - 1 - x0, h - 1 - y0) == pytest.approx((x1, y1))
 
 
 def test_vectorized_grid_accessors_match_scalar():

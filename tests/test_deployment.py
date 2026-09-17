@@ -15,10 +15,12 @@ A clean core-deps-only install run of the non-browser suite lives in CI
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
 import tomllib
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +69,94 @@ def test_hf_sync_version_step_needs_no_runtime_deps():
     # Any PEP 440 version: a shallow tagless checkout (CI) yields "0+unknown";
     # the sync job fetches full history, so it resolves the pushed tag.
     assert re.fullmatch(r"\d+(\.\d+)*(\+[\w.]+)?", result.stdout.strip())
+
+
+def test_hf_sync_does_not_execute_network_installer_with_secret_scope():
+    workflow = (ROOT / ".github" / "workflows" / "hfsync.yml").read_text()
+    assert "curl" not in workflow
+    assert "raw.githubusercontent.com" not in workflow
+    assert workflow.count("HF_TOKEN:") == 1
+    assert workflow.index("HF_TOKEN:") > workflow.index("Push to Hugging Face Space")
+
+
+def test_wheel_contains_runtime_media(tmp_path):
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from setuptools import build_meta; "
+            "build_meta.build_wheel(sys.argv[1])",
+            str(tmp_path),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    (wheel,) = tmp_path.glob("*.whl")
+    with zipfile.ZipFile(wheel) as archive:
+        names = archive.namelist()
+        extracted = tmp_path / "extracted"
+        archive.extractall(extracted)
+    for asset in (
+        "media/muspan_logo.png",
+        "media/templates/templates.json",
+        "media/templates/grass_puzzle.png",
+        "media/templates/sample_puzzle.png",
+    ):
+        assert f"wcmbot/_runtime/{asset}" in names, asset
+    env = {**os.environ, "PYTHONPATH": str(extracted)}
+    smoke = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from wcmbot.app.ads import MUSPAN_LOGO_DATA_URI; "
+            "from wcmbot.templates import load_template_registry; "
+            "r=load_template_registry(); "
+            "assert all(s.template_path.is_file() for s in r.templates.values()); "
+            "assert MUSPAN_LOGO_DATA_URI.startswith('data:image/png;base64,')",
+        ],
+        cwd=extracted,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert smoke.returncode == 0, smoke.stderr
+
+
+def test_docker_context_excludes_local_and_nonruntime_data():
+    rules = [
+        line
+        for line in (ROOT / ".dockerignore").read_text().splitlines()
+        if line and not line.startswith("#")
+    ]
+    assert rules[0] == "**"
+    assert {rule for rule in rules if rule.startswith("!")} == {
+        "!Dockerfile",
+        "!MANIFEST.in",
+        "!LICENSE",
+        "!README.md",
+        "!app.py",
+        "!pyproject.toml",
+        "!requirements.txt",
+        "!setup.py",
+        "!versioneer.py",
+        "!wcmbot/",
+        "!wcmbot/**",
+        "!media/",
+        "!media/muspan_logo.png",
+        "!media/templates/",
+        "!media/templates/templates.json",
+        "!media/templates/grass_puzzle.png",
+        "!media/templates/sample_puzzle.png",
+    }
+    assert set(rules) - {rule for rule in rules if rule.startswith("!")} == {
+        "**",
+        "**/__pycache__/",
+        "**/*.py[cod]",
+    }
 
 
 def test_requirements_txt_mirrors_pyproject_dependencies():

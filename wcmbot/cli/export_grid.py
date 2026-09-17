@@ -86,6 +86,8 @@ def export_template_grid(
     Returns the written path. Prints a physical-size report (the label margins
     are included in the totals).
     """
+    if isinstance(dpi, bool) or not isinstance(dpi, int) or dpi <= 0:
+        raise ValueError(f"dpi must be a positive integer, got {dpi!r}")
     registry = registry or load_template_registry()
     spec = registry.get(template_id)
     if rotation is None:
@@ -146,6 +148,17 @@ def _opacity(text: str) -> float:
         raise argparse.ArgumentTypeError(str(exc)) from None
 
 
+def _positive_int(text: str) -> int:
+    """argparse type for strictly positive integer values."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a positive integer") from None
+    if value <= 0:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return value
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Export a puzzle template with grid overlay to PNG"
@@ -153,7 +166,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("template", nargs="?", help="Template ID (e.g. 'grass_puzzle')")
     parser.add_argument(
         "--dpi",
-        type=int,
+        type=_positive_int,
         default=DEFAULT_DPI,
         help=f"Dots per inch (default: {DEFAULT_DPI})",
     )

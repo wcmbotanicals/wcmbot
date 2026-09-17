@@ -6,8 +6,11 @@ is wired); here we test the separation/ordering it depends on in isolation.
 
 from __future__ import annotations
 
+import importlib.util
+
 import cv2
 import numpy as np
+import pytest
 
 from wcmbot.config import build_matcher_config
 from wcmbot.multipiece import (
@@ -83,3 +86,13 @@ def test_padded_region_crop_clips_at_border():
     crop = _padded_region_crop(img, (0, 0, 10, 10))  # bbox hugging the corner
     assert 10 <= crop.shape[0] <= 100
     assert 10 <= crop.shape[1] <= 100
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("rembg") is not None,
+    reason="rembg installed; cannot exercise the absent-dependency path",
+)
+def test_multipiece_honors_selected_rembg_mode():
+    cfg = build_matcher_config({"seg_mode": "rembg"})
+    with pytest.raises(RuntimeError, match="rembg"):
+        find_multipiece_regions(np.zeros((100, 100, 3), np.uint8), cfg)

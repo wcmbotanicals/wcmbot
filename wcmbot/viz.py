@@ -139,10 +139,11 @@ MATCH_OUTLINE_THICKNESS = 3
 # Thinner outline inside the tight region zoom (the crop is small; 3px reads
 # as a blob at that scale).
 ZOOM_OUTLINE_THICKNESS = 2
-# Tight-zoom padding around a match bbox, as a fraction of its larger side
-# (~±1 cell for a typical 1-cell-plus-tabs piece — the user-preferred framing
-# for judging a placement; ±4 cells was measured "too far out to judge fit").
-ZOOM_PAD_FRAC = 0.6
+# Placement confirmation crops exactly to the matched pattern. With both pair
+# halves normalized to the same height, the physical piece and matched region
+# therefore display at the same scale instead of shrinking the region inside a
+# decorative border.
+ZOOM_PAD_FRAC = 0.0
 # Neutral backdrop behind a masked piece (matches the grid canvas gray).
 PIECE_BG_GRAY = GRID_CANVAS_BG
 # Both halves of a placement pair are normalized to this height so the piece

@@ -47,6 +47,7 @@ import argparse
 import ast
 import csv
 import json
+import math
 import os
 import sys
 import time
@@ -105,12 +106,32 @@ def load_baseline() -> dict[tuple[str, str], float]:
     """Per-piece anchor values: top-1 ``score`` of the adopted combo, frozen
     at a gate-green run (``--freeze-baseline``). New-vs-frozen is like-for-
     like by construction — same representation, same grid prior."""
-    out: dict[tuple[str, str], float] = {}
     if not BASELINE_CSV.exists():
-        return out
+        raise FileNotFoundError(
+            f"Required score baseline is missing: {BASELINE_CSV}. "
+            "Restore it or deliberately freeze a new accepted baseline."
+        )
+    out: dict[tuple[str, str], float] = {}
     with open(BASELINE_CSV, newline="") as f:
         for r in csv.DictReader(f):
-            out[(r["template_id"], r["piece"])] = float(r["score"])
+            key = (r["template_id"], r["piece"])
+            if key in out:
+                raise ValueError(f"Duplicate score baseline row: {key[0]}/{key[1]}")
+            score = float(r["score"])
+            if not math.isfinite(score):
+                raise ValueError(
+                    f"Non-finite score baseline: {key[0]}/{key[1]}={score!r}"
+                )
+            out[key] = score
+    expected = {(case.template_id, case.piece) for case in load_singles()}
+    actual = set(out)
+    if actual != expected:
+        missing = sorted(expected - actual)
+        extra = sorted(actual - expected)
+        raise ValueError(
+            "Score baseline coverage does not exactly match singles.csv "
+            f"(missing={missing}, extra={extra})"
+        )
     return out
 
 
@@ -406,7 +427,7 @@ def _anchor_regressed(r: SingleResult, base: float | None) -> bool:
 def gate_verdict(
     singles: list[SingleResult],
     multi: list[GridResult],
-    baseline: dict[tuple[str, str], float],
+    baseline: dict[tuple[str, str], float] | None,
     record: dict | None,
 ) -> dict:
     """The gate verdict as pure data — the ONE implementation of the ratchet
@@ -429,10 +450,33 @@ def gate_verdict(
     """
     n_ok = sum(r.status == "ok" for r in singles)
     n_err = sum(r.status == "error" for r in singles)
+    expected_baseline = {(r.case.template_id, r.case.piece) for r in singles}
+    baseline_errors: list[str] = []
+    invalid_current = sorted(
+        (r.case.template_id, r.case.piece)
+        for r in singles
+        if r.status == "ok" and (r.score is None or not math.isfinite(r.score))
+    )
+    if invalid_current:
+        baseline_errors.append(f"missing/non-finite current scores: {invalid_current}")
+    if baseline is not None:
+        actual_baseline = set(baseline)
+        if actual_baseline != expected_baseline:
+            missing = sorted(expected_baseline - actual_baseline)
+            extra = sorted(actual_baseline - expected_baseline)
+            baseline_errors.append(
+                f"coverage mismatch: missing={missing}, extra={extra}"
+            )
+        nonfinite = sorted(
+            key for key, value in baseline.items() if not math.isfinite(value)
+        )
+        if nonfinite:
+            baseline_errors.append(f"non-finite scores: {nonfinite}")
     anchor_regressions = [
         r.case.piece
         for r in singles
-        if _anchor_regressed(r, baseline.get((r.case.template_id, r.case.piece)))
+        if baseline is not None
+        and _anchor_regressed(r, baseline.get((r.case.template_id, r.case.piece)))
     ]
     singles_floor = record["singles_correct"] if record else len(singles)
     gate_singles = n_ok >= singles_floor
@@ -447,6 +491,7 @@ def gate_verdict(
         and multi_all_pass
         and gate_total
         and not anchor_regressions
+        and not baseline_errors
     )
     return {
         "singles_exact": n_ok,
@@ -457,10 +502,12 @@ def gate_verdict(
         "total_correct": total,
         "total_floor": total_floor,
         "anchor_regressions": anchor_regressions,
+        "anchor_skipped": baseline is None,
+        "baseline_errors": baseline_errors,
         "gate_singles": gate_singles,
         "gate_multipiece": multi_all_pass,
         "gate_total": gate_total,
-        "errors": errors,
+        "errors": errors or bool(baseline_errors),
         "passed": passed and not errors,
     }
 
@@ -573,6 +620,31 @@ def _parse_overrides(pairs: list[str]) -> dict[str, object]:
     return out
 
 
+def _nonnegative_int(text: str) -> int:
+    """argparse type for a non-negative pixel count."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a non-negative integer") from None
+    if value < 0:
+        raise argparse.ArgumentTypeError("must be a non-negative integer")
+    return value
+
+
+def _baseline_for_run(
+    *, jitter_px: int, freeze_baseline: bool
+) -> tuple[dict[tuple[str, str], float] | None, str | None]:
+    """Resolve the anchor, allowing only explicit stress/bootstrap skips."""
+    if jitter_px > 0:
+        return None, "--jitter shifts all scores"
+    try:
+        return load_baseline(), None
+    except (FileNotFoundError, ValueError) as exc:
+        if not freeze_baseline:
+            raise
+        return None, f"--freeze-baseline bootstrap: {exc}"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="WCMBot correctness gate")
     ap.add_argument(
@@ -601,7 +673,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument(
         "--jitter",
-        type=int,
+        type=_nonnegative_int,
         default=0,
         metavar="PX",
         help="shift the template by PX px before grid registration (singles "
@@ -628,7 +700,11 @@ def main(argv: list[str] | None = None) -> int:
     # Under --jitter the template content is shifted, so absolute scores drop
     # by construction — the anchor would only compare apples to moved apples.
     # The jitter stress is about exactness counts, not score magnitudes.
-    baseline = {} if args.jitter else load_baseline()
+    baseline, baseline_skip_reason = _baseline_for_run(
+        jitter_px=args.jitter, freeze_baseline=args.freeze_baseline
+    )
+    if baseline_skip_reason and args.freeze_baseline:
+        print(f"baseline anchor skipped: {baseline_skip_reason}", file=sys.stderr)
     record = load_gate_record()
     singles = run_singles(overrides, jitter_px=args.jitter)
     multi = [] if args.singles else run_multipiece(overrides)
@@ -649,9 +725,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
     else:
-        if not baseline and not args.jitter:
-            print("WARNING: no baseline.csv found — anchor check disabled.")
-        _report_singles(singles, baseline)
+        _report_singles(singles, baseline or {})
         if not args.singles:
             _report_multipiece(multi)
         print("\n=== GATE ===")
@@ -686,8 +760,12 @@ def main(argv: list[str] | None = None) -> int:
                     f"{'PASS' if verdict['gate_total'] else 'FAIL'} "
                     f"({verdict['total_correct']}, {floor_str})"
                 )
-            if args.jitter:
-                print("  baseline anchor: SKIPPED (--jitter shifts all scores)")
+            if verdict["baseline_errors"]:
+                print(
+                    f"  baseline anchor: FAIL ({'; '.join(verdict['baseline_errors'])})"
+                )
+            elif verdict["anchor_skipped"]:
+                print(f"  baseline anchor: SKIPPED ({baseline_skip_reason})")
             elif verdict["anchor_regressions"]:
                 print(
                     f"  baseline anchor: FAIL "

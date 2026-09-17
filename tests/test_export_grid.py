@@ -118,6 +118,12 @@ def test_export_rejects_quarter_turn_rotation(tmp_path):
         )
 
 
+@pytest.mark.parametrize("dpi", [0, -1, 1.5, True])
+def test_export_api_rejects_nonpositive_or_noninteger_dpi(dpi, tmp_path):
+    with pytest.raises(ValueError, match="dpi"):
+        export_template_grid("grass_puzzle", dpi=dpi, output_path=tmp_path / "x.png")
+
+
 @pytest.mark.parametrize(
     "args",
     [
@@ -128,6 +134,8 @@ def test_export_rejects_quarter_turn_rotation(tmp_path):
         ["--alpha", "faded"],
         ["--rotation", "90"],
         ["--rotation", "270"],
+        ["--dpi", "0"],
+        ["--dpi", "-1"],
     ],
 )
 def test_cli_rejects_invalid_alpha_and_rotation(args, capsys):

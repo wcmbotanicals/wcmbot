@@ -51,12 +51,12 @@ TAB: SideType = "tab"  # outward tab (HEAD in Zolver terms)
 HOLE: SideType = "hole"  # inward indent
 
 # A side deviates this fraction of the core side or more to count as tab/hole;
-# below it the side is flat. Wave-1 reference (clean tabs are ~0.2-0.4 of a side).
+# below it the side is flat (clean tabs measure ~0.2-0.4 of a side).
 _FLAT_DEVIATION_FRAC = 0.10
 # Contour resampling resolution for the turning-angle signature. The heading
 # window (~n/60), smoothing sigma (~n/120) and corner spacing (n/8) below are all
-# taken as fractions of it, so this sets the angular resolution. Wave-1 reference
-# (480 pts ≈ 0.75°/step); the harness may re-tune it in Wave 2.
+# taken as fractions of it, so this sets the validated angular resolution
+# (480 pts ≈ 0.75°/step).
 _RESAMPLE_N = 480
 
 
@@ -67,7 +67,7 @@ class PieceNorm:
     ``core_side_px`` is the measured core-side length in piece pixels — the
     registration-free quantity the normalizer can actually produce. The absolute
     piece→template scale is **not** computable here (it needs the template cell
-    size), so Wave-2 search converts ``core_side_px`` via
+    size), so matching search converts ``core_side_px`` via
     :func:`geometry.core_side_to_scale`. The cardinal orientation is likewise
     not estimated (a square core is cardinally ambiguous) — search enumerates
     ``cfg.rotations``. ``side_profiles`` is ordered ``[top, right, bottom, left]``.
@@ -158,9 +158,8 @@ def _deskew_from_quad(quad: np.ndarray) -> float:
     Averages all four side angles (circularly, on 4θ so the mod-90 wrap is
     handled) instead of trusting the top edge alone: corner localization
     jitter of a few px swings a single side by several degrees, and a 2°
-    deskew error measurably costs ~0.05 of correlation (measured on the
-    Wave-2 crisp-binary imagery). The
-    piece is leveled through ``imaging.rotate_expand_matrix`` (see
+    deskew error measurably costs correlation. The piece is leveled through
+    ``imaging.rotate_expand_matrix`` (see
     ``pipeline._level_piece``)."""
     vecs = [quad[(i + 1) % 4] - quad[i] for i in range(4)]
     angles4 = [4.0 * np.arctan2(v[1], v[0]) for v in vecs]
@@ -255,8 +254,8 @@ def _assemble_norm(contour: np.ndarray, corners: np.ndarray) -> PieceNorm:
 # --------------------------------------------------------------------------- #
 # Method Z — turning-angle signature (adapted idea from Zolver, MIT)
 # --------------------------------------------------------------------------- #
-# Quad selection over curvature-peak candidates. Greedy top-4 NMS (the Wave-1
-# version) failed on real pieces: pointy tab tips out-peak rounded-off core
+# Quad selection over curvature-peak candidates. Greedy top-4 NMS failed on
+# real pieces: pointy tab tips out-peak rounded-off core
 # corners, and on an all-tab piece the 4 tips even form a perfect 45° "diamond"
 # square. The candidates therefore go through a combinatorial selection with a
 # *zero-net-turn side filter*: between two adjacent TRUE corners the contour's

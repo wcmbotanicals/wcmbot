@@ -1,4 +1,4 @@
-name: Sync to Hugging Face Hub (git-xet, single-step)
+name: Sync to Hugging Face Hub
 
 on:
   push:
@@ -9,31 +9,36 @@ on:
 jobs:
   sync-to-hf:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository (full history)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          lfs: true
+          persist-credentials: false
 
-      - name: Build cleaned repo, pin version, install git-xet, commit & push
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          HF_USER: wcmbotanicals
-          HF_REPO: spaces/wcmbotanicals/wcmbot
-          GIT_COMMIT_NAME: "github-actions[bot]"
-          GIT_COMMIT_EMAIL: "github-actions[bot]@users.noreply.github.com"
+      - name: Resolve release version
+        id: version
         run: |
           set -euo pipefail
-
           # Resolve the version via versioneer itself (stdlib + git only): this
           # runner installs no project deps, and importing the wcmbot package
           # pulls numpy/cv2 (tests/test_deployment.py pins this step).
           VERSION=$(python -c "import versioneer; print(versioneer.get_version())")
           echo "Resolved version: $VERSION"
+          echo "value=$VERSION" >> "$GITHUB_OUTPUT"
 
+      - name: Build cleaned repository
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          GIT_COMMIT_NAME: "github-actions[bot]"
+          GIT_COMMIT_EMAIL: "github-actions[bot]@users.noreply.github.com"
+        run: |
+          set -euo pipefail
           # Prepare clean working copy
-          CLEAN_DIR=$(mktemp -d)
+          CLEAN_DIR="${RUNNER_TEMP}/hf-clean"
+          mkdir -p "$CLEAN_DIR"
           rsync -a --delete --exclude='.git' ./ "$CLEAN_DIR/"
           cd "$CLEAN_DIR"
 
@@ -52,22 +57,20 @@ jobs:
             "__version__ = get_versions()['version']" \
             > wcmbot/_version.py
 
-          # Install git-lfs
-          sudo apt-get update -qq
-          sudo apt-get install -y git-lfs
-          git lfs install --skip-repo
-
-          # Install git-xet
-          curl -sSf https://raw.githubusercontent.com/huggingface/xet-core/refs/heads/main/git_xet/install.sh | sh
-          export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
-          git xet install
-
-          # Track media files with xet
-          git xet track "media/**"
-
-          # Commit and push
+          # Commit without executing network-fetched installer code. The
+          # runtime assets are ordinary Git blobs below host size limits.
           git add -A
           git commit -m "Sync to HF Space (pinned version ${VERSION})"
 
-          git remote add hf "https://${HF_USER}:${HF_TOKEN}@huggingface.co/${HF_REPO}.git"
-          git push --force hf main
+      # Scope the Hugging Face credential to the one step that needs it.
+      - name: Push to Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_USER: wcmbotanicals
+          HF_REPO: spaces/wcmbotanicals/wcmbot
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/hf-clean"
+          git push --force \
+            "https://${HF_USER}:${HF_TOKEN}@huggingface.co/${HF_REPO}.git" \
+            main

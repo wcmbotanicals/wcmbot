@@ -232,6 +232,12 @@ def test_match_region_zoom_crops_with_pad_and_draws():
     assert template.sum() == 0  # source untouched
 
 
+def test_match_region_zoom_default_has_no_display_border():
+    template = np.zeros((100, 120, 3), np.uint8)
+    zoom = match_region_zoom(template, _match())
+    assert zoom.shape == (20, 20, 3)
+
+
 def test_rotate_masked_piece_fills_background_and_rotates():
     piece = np.full((20, 10, 3), 200, np.uint8)
     mask = np.zeros((20, 10), np.uint8)

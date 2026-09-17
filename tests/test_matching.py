@@ -162,6 +162,15 @@ def test_coarse_field_is_downscaled_same_imagery():
     assert coarse.shape == (field.shape[0] // 2, field.shape[1] // 2)
 
 
+def test_cached_engine_fields_are_genuinely_immutable():
+    cfg = build_matcher_config({"cols": COLS, "rows": ROWS})
+    engine = get_engine(cfg, _prepared(_template_rgb()))
+    for field in (engine.field, engine.coarse_field):
+        assert not field.flags.writeable
+        with pytest.raises(ValueError):
+            field.flags.writeable = True
+
+
 # --------------------------------------------------------------------------- #
 # search
 # --------------------------------------------------------------------------- #

@@ -81,13 +81,19 @@ def rotate_expand_matrix(
     normalizer's core corners with one matrix. Positive ``angle_deg`` is
     clockwise (the one sign convention, with :func:`rotate_quadrant`)."""
     h, w = int(shape_hw[0]), int(shape_hw[1])
-    M = cv2.getRotationMatrix2D((w / 2, h / 2), -float(angle_deg), 1.0)
+    # Rotate about the midpoint of the corner pixel centres, then align that
+    # point with the expanded canvas's pixel-centre midpoint. Using (w/2,
+    # h/2) introduces an angle-dependent half-pixel translation.
+    center_x, center_y = (w - 1) / 2, (h - 1) / 2
+    M = cv2.getRotationMatrix2D((center_x, center_y), -float(angle_deg), 1.0)
     cos = abs(M[0, 0])
     sin = abs(M[0, 1])
-    nw = int(h * sin + w * cos)
-    nh = int(h * cos + w * sin)
-    M[0, 2] += nw / 2 - w / 2
-    M[1, 2] += nh / 2 - h / 2
+    # Flooring clips sub-pixel corners (e.g. a 10x10 square at 45°). Round the
+    # continuous rotated extent outward instead.
+    nw = math.ceil(h * sin + w * cos)
+    nh = math.ceil(h * cos + w * sin)
+    M[0, 2] += (nw - 1) / 2 - center_x
+    M[1, 2] += (nh - 1) / 2 - center_y
     return M, (nw, nh)
 
 

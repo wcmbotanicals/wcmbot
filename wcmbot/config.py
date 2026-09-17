@@ -31,6 +31,8 @@ parameter, and ``geometry`` registers the grid on the already-cropped image
 
 from __future__ import annotations
 
+import math
+import operator
 from dataclasses import dataclass, field, fields, replace
 from typing import Literal, get_args
 
@@ -71,6 +73,23 @@ class SegmentationConfig:
     open_iters: int = 2
     close_iters: int = 2
 
+    def __post_init__(self) -> None:
+        if self.mode not in get_args(SegMode):
+            raise ValueError(
+                f"Unknown seg_mode: {self.mode!r} "
+                f"(valid: {', '.join(get_args(SegMode))})"
+            )
+        for name, minimum in (
+            ("kernel_size", 1),
+            ("open_iters", 0),
+            ("close_iters", 0),
+        ):
+            object.__setattr__(
+                self,
+                name,
+                _require_int(name, getattr(self, name), minimum=minimum),
+            )
+
 
 @dataclass(frozen=True, slots=True)
 class GridCalibration:
@@ -97,6 +116,13 @@ class GridCalibration:
     offset_y: float = 0.0
     pitch_x: float = 1.0
     pitch_y: float = 1.0
+
+    def __post_init__(self) -> None:
+        for name in ("offset_x", "offset_y", "pitch_x", "pitch_y"):
+            value = _require_finite_float(name, getattr(self, name))
+            object.__setattr__(self, name, value)
+        if self.pitch_x <= 0 or self.pitch_y <= 0:
+            raise ValueError("grid calibration pitches must be positive")
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +174,104 @@ class MatcherConfig:
     backend: BackendName = "opencv"  # CPU reference; "torch" = optional GPU speed
     torch_device: str | None = None
     segmentation: SegmentationConfig = field(default_factory=SegmentationConfig)
+
+    def __post_init__(self) -> None:
+        for name, minimum in (("cols", 1), ("rows", 1), ("crop_x", 0), ("crop_y", 0)):
+            object.__setattr__(
+                self,
+                name,
+                _require_int(name, getattr(self, name), minimum=minimum),
+            )
+
+        if isinstance(self.scale_window, (str, bytes)):
+            raise ValueError("scale_window must contain two finite numbers")
+        try:
+            scale_window = tuple(
+                _require_finite_float("scale_window", value)
+                for value in self.scale_window
+            )
+        except TypeError as exc:
+            raise ValueError("scale_window must contain two finite numbers") from exc
+        if (
+            len(scale_window) != 2
+            or not all(math.isfinite(v) for v in scale_window)
+            or scale_window[0] <= 0
+            or scale_window[0] > scale_window[1]
+        ):
+            raise ValueError(
+                "scale_window must be two finite positive values in ascending order"
+            )
+        object.__setattr__(self, "scale_window", scale_window)
+
+        raw_rotations: list[int] = []
+        try:
+            for value in self.rotations:
+                if isinstance(value, bool):
+                    raise TypeError
+                raw_rotations.append(operator.index(value))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("rotations must contain integer cardinal angles") from exc
+        if not raw_rotations or any(value % 90 for value in raw_rotations):
+            raise ValueError("rotations must contain one or more multiples of 90")
+        rotations = tuple(dict.fromkeys(value % 360 for value in raw_rotations))
+        object.__setattr__(self, "rotations", rotations)
+
+        for name in ("tilt_range_deg", "tilt_step_deg", "grid_weight"):
+            value = _require_finite_float(name, getattr(self, name))
+            object.__setattr__(self, name, value)
+        if self.tilt_range_deg < 0:
+            raise ValueError("tilt_range_deg must be non-negative")
+        if self.tilt_step_deg <= 0:
+            raise ValueError("tilt_step_deg must be positive")
+        if self.grid_weight < 0:
+            raise ValueError("grid_weight must be non-negative")
+        object.__setattr__(
+            self,
+            "top_match_count",
+            _require_int("top_match_count", self.top_match_count, minimum=1),
+        )
+        if self.max_input_px is not None:
+            object.__setattr__(
+                self,
+                "max_input_px",
+                _require_int("max_input_px", self.max_input_px, minimum=1),
+            )
+        if self.engine not in get_args(EngineName):
+            raise ValueError(f"Unknown engine: {self.engine!r}")
+        if self.backend not in get_args(BackendName):
+            raise ValueError(f"Unknown backend: {self.backend!r}")
+        if self.torch_device is not None and not isinstance(self.torch_device, str):
+            raise ValueError("torch_device must be a string or None")
+        if not isinstance(self.calibration, GridCalibration):
+            raise ValueError("calibration must be a GridCalibration")
+        if not isinstance(self.segmentation, SegmentationConfig):
+            raise ValueError("segmentation must be a SegmentationConfig")
+
+
+def _require_int(name: str, value: object, *, minimum: int) -> int:
+    """Validate an integer field without accepting bool as an integer."""
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer >= {minimum}")
+    try:
+        parsed = operator.index(value)
+    except TypeError as exc:
+        raise ValueError(f"{name} must be an integer >= {minimum}") from exc
+    if parsed < minimum:
+        raise ValueError(f"{name} must be >= {minimum}, got {parsed}")
+    return int(parsed)
+
+
+def _require_finite_float(name: str, value: object) -> float:
+    """Canonicalize a real-valued field without treating bool as numeric."""
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a finite number")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a finite number") from exc
+    if not math.isfinite(parsed):
+        raise ValueError(f"{name} must be finite, got {parsed!r}")
+    return parsed
 
 
 # Flat override keys that route into the nested SegmentationConfig.

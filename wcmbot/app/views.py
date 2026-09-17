@@ -21,7 +21,6 @@ from ..viz import (
     label_image,
     render_diagnostics,
     render_placement_pair,
-    stack_images_vertical,
 )
 from .state import PieceSolve, SolveSession
 
@@ -130,10 +129,12 @@ def summary_markdown(session: SolveSession | None) -> str:
     elif session.pieces:
         lines.append(f"Solved in {session.elapsed_s:.1f} s.")
 
+    # Each batch confirmation owns its candidate details directly beneath the
+    # corresponding image. Repeating the latest piece here becomes misleading
+    # as soon as the user cycles an earlier piece.
     shown: PieceSolve | None = None
-    if session.pieces:
-        # batch: detail the most recently solved piece; single: the piece
-        shown = session.pieces[-1] if session.multipiece else session.pieces[0]
+    if session.pieces and not session.multipiece:
+        shown = session.pieces[0]
     if shown is not None:
         if shown.error:
             lines.append(f"Piece {shown.index} failed: {shown.error}")
@@ -152,22 +153,29 @@ def ensure_pair(piece: PieceSolve) -> np.ndarray | None:
     return piece.pair_rgb
 
 
-def pairs_view(session: SolveSession | None) -> np.ndarray | None:
-    """All placement pairs stacked vertically with per-piece headers."""
-    if session is None:
+def piece_confirmation_view(piece: PieceSolve) -> np.ndarray | None:
+    """One labeled placement confirmation for a solved piece."""
+    pair = ensure_pair(piece)
+    if pair is None or piece.match is None or piece.payload is None:
         return None
-    rows: list[np.ndarray] = []
-    for piece in session.pieces:
-        pair = ensure_pair(piece)
-        if pair is None:
-            continue
-        m = piece.match
-        header = (
-            f"Piece {piece.index} — row {m.row}, col {m.col}, rot {m.rot}°"
-            f" (candidate {piece.match_index + 1}/{len(piece.payload.matches)})"
-        )
-        rows.append(label_image(pair, header))
-    return stack_images_vertical(rows)
+    m = piece.match
+    header = (
+        f"Piece {piece.index} — row {m.row}, col {m.col}, rot {m.rot}°"
+        f" (candidate {piece.match_index + 1}/{len(piece.payload.matches)})"
+    )
+    return label_image(pair, header)
+
+
+def piece_confirmation_markdown(piece: PieceSolve) -> str:
+    """Candidate position and score shown beside that piece's controls."""
+    if piece.payload is None or piece.match is None:
+        return f"**Piece {piece.index}:** no match"
+    count = len(piece.payload.matches)
+    return (
+        f"**Piece {piece.index} candidates: "
+        f"{piece.match_index + 1}/{count}**\n\n"
+        f"{format_match_summary(piece.payload, piece.match_index)}"
+    )
 
 
 def diagnostics_views(session: SolveSession | None) -> dict[str, np.ndarray | None]:

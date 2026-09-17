@@ -19,7 +19,7 @@ from wcmbot.app.callbacks import AppRuntime
 from wcmbot.app.state import PieceSolve, SolveSession
 from wcmbot.config import GridCalibration, build_matcher_config
 from wcmbot.geometry import register_grid
-from wcmbot.payload import Match, MatchPayload, PreparedTemplate
+from wcmbot.payload import Match, MatchPayload, MultipieceRegion, PreparedTemplate
 from wcmbot.templates import load_template_registry
 from wcmbot.viz import draw_grid_on_template
 
@@ -114,17 +114,28 @@ def test_summary_markdown_progress_and_details():
     session.elapsed_s = 2.5
     text = views.summary_markdown(session)
     assert "Solving 2/5" in text and "2.5 s" in text
-    assert "Match #1 / 3" in text  # last piece's candidate summary
+    assert "Match #" not in text  # batch details live under the relevant image
+    details = views.piece_confirmation_markdown(session.pieces[0])
+    assert "Piece 1 candidates: 1/3" in details
+    assert "Match #1 / 3" in details
     session.error = "no pieces"
     assert "no pieces" in views.summary_markdown(session)
 
 
-def test_pairs_view_stacks_solved_pieces_only():
+def test_piece_confirmation_view_renders_requested_piece_only():
     session = _session(multipiece=True, n_pieces=2)
     session.pieces.append(PieceSolve(index=3, payload=None, error="boom"))
-    stacked = views.pairs_view(session)
-    assert stacked is not None
-    assert views.pairs_view(None) is None
+    shown = views.piece_confirmation_view(session.pieces[1])
+    assert shown is not None
+    assert session.pieces[0].pair_rgb is None
+    assert session.pieces[1].pair_rgb is not None
+
+
+def test_every_solved_piece_remains_available_for_confirmation():
+    session = _session(multipiece=True, n_pieces=55)
+    assert [piece.index for piece in session.solved_pieces] == list(range(1, 56))
+    views.ensure_pair(session.pieces[0])
+    assert session.pieces[0].pair_rgb is not None
 
 
 def test_diagnostics_only_in_single_mode():
@@ -168,10 +179,49 @@ def test_browser_displayable_upload_transcodes_heic_only(tmp_path, write_heic):
 
     assert callbacks.browser_displayable_upload(jpeg) is None  # already displayable
     assert callbacks.browser_displayable_upload(None) is None
-    # An unreadable HEIC is left for the solve to report on its own boundary.
+    # An unreadable HEIC fails at the pre-decode validation/transcode boundary.
     broken = tmp_path / "broken.heic"
     broken.write_bytes(heic.read_bytes()[:200])
-    assert callbacks.browser_displayable_upload(str(broken)) is None
+    with pytest.raises((OSError, ValueError, RuntimeError)):
+        callbacks.browser_displayable_upload(str(broken))
+
+
+def test_upload_limits_are_checked_before_decode(tmp_path, monkeypatch):
+    upload = tmp_path / "upload.bin"
+    upload.write_bytes(b"header")
+    monkeypatch.setattr(callbacks, "MAX_UPLOAD_BYTES", 1)
+    with pytest.raises(callbacks.UploadValidationError, match="MB limit"):
+        callbacks.validate_upload(str(upload))
+
+    monkeypatch.setattr(callbacks, "MAX_UPLOAD_BYTES", 1024)
+
+    class HugeHeader:
+        size = (10_000, 10_000)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(callbacks.Image, "open", lambda _path: HugeHeader())
+    with pytest.raises(callbacks.UploadValidationError, match="megapixel limit"):
+        callbacks.validate_upload(str(upload))
+
+
+def test_heif_transcode_is_bounded_to_working_resolution(tmp_path, monkeypatch):
+    upload = tmp_path / "piece.heic"
+    upload.write_bytes(b"fake")
+    monkeypatch.setattr(callbacks, "validate_upload", lambda _path: None)
+    monkeypatch.setattr(callbacks, "is_heif", lambda _path: True)
+    monkeypatch.setattr(
+        callbacks,
+        "load_bgr",
+        lambda _path: np.zeros((2500, 3000, 3), dtype=np.uint8),
+    )
+    jpeg = callbacks.browser_displayable_upload(str(upload))
+    decoded = cv2.imread(jpeg)
+    assert decoded.shape[0] * decoded.shape[1] <= callbacks.TRANSCODE_MAX_PIXELS
 
 
 def test_runtime_prepared_is_cached(runtime):
@@ -207,12 +257,52 @@ def test_solve_without_upload_yields_blank(runtime):
     assert results[0][0] is None
 
 
-def test_cycle_candidate_returns_fresh_session(runtime):
+def test_cycle_candidate_updates_shared_piece_without_replacing_session(runtime):
     session = _session()
     out = callbacks.cycle_candidate(runtime, 1, 1, session, "grass_puzzle", 0, False)
-    new_session = out[0]
-    assert new_session is not session  # identity change drives gr.render
-    assert new_session.pieces[0].match_index == 1
+    assert len(out) == 5
+    assert session.pieces[0].match_index == 1
+    assert "Row:** 3" in out[0]
+    assert "Match #2 / 3" in out[1]
+    assert out[3] is not None
+    assert "candidates: 2/3" in out[4]
+
+
+def test_public_batch_limit_stops_before_solving(runtime, tmp_path, monkeypatch):
+    upload = tmp_path / "valid.png"
+    assert cv2.imwrite(str(upload), np.full((20, 20, 3), 255, np.uint8))
+    contour = np.array([[[1, 1]], [[2, 1]], [[2, 2]]], np.int32)
+    region = MultipieceRegion(bbox=(1, 1, 2, 2), contour=contour, area=4.0)
+    monkeypatch.setattr(
+        callbacks,
+        "find_multipiece_regions",
+        lambda *_args, **_kwargs: [region] * (callbacks.MAX_MULTIPIECE_REGIONS + 1),
+    )
+    (out,) = list(callbacks.solve(runtime, str(upload), "grass_puzzle", 0, True, True))
+    session = out[0]
+    assert session.done and not session.pieces
+    assert "public batch limit" in session.error
+
+
+def test_callback_errors_do_not_expose_internal_details(runtime, tmp_path, monkeypatch):
+    upload = tmp_path / "valid.png"
+    assert cv2.imwrite(str(upload), np.full((20, 20, 3), 255, np.uint8))
+    runtime.prepared("grass_puzzle", 0)
+    monkeypatch.setattr(
+        callbacks, "load_bgr", lambda _path: (_ for _ in ()).throw(OSError("/secret/x"))
+    )
+    (out,) = list(callbacks.solve(runtime, str(upload), "grass_puzzle", 0, False, True))
+    assert "/secret/x" not in out[0].error
+
+
+def test_failed_stream_is_finalized_with_public_retry_guidance(runtime):
+    partial = _session(multipiece=True, n_pieces=2)
+    partial.done = False
+    out = callbacks.fail_solve(runtime, partial, True, "grass_puzzle", 0, True)
+    failed = out[0]
+    assert failed is not partial
+    assert failed.done
+    assert "split the photo" in failed.error
 
 
 def test_build_interface_constructs():
@@ -222,3 +312,32 @@ def test_build_interface_constructs():
 
     demo = build_interface(AppRuntime(registry=load_template_registry()))
     assert isinstance(demo, gr.Blocks)
+    assert demo.api_open is False
+    assert demo.delete_cache == (300, 900)
+    assert all(fn.api_visibility != "public" for fn in demo.fns.values())
+    states = [block for block in demo.blocks.values() if isinstance(block, gr.State)]
+    assert len(states) == 1 and states[0].time_to_live == 900
+    upload = next(
+        block
+        for block in demo.blocks.values()
+        if isinstance(block, gr.Image) and block.elem_id == "piece-input"
+    )
+    assert upload.image_mode is None
+    solve_fns = [fn for fn in demo.fns.values() if fn.time_limit == 180]
+    assert len(solve_fns) == 2
+    assert all(
+        fn.concurrency_id == "public-solve" and fn.concurrency_limit == 1
+        for fn in solve_fns
+    )
+    assert demo._queue.max_size == 3
+    assert 3 * 180 < demo.delete_cache[1]
+
+
+def test_launch_kwargs_bound_public_resources():
+    from wcmbot.app.main import build_arg_parser, launch_kwargs
+
+    kwargs = launch_kwargs(build_arg_parser().parse_args([]))
+    assert kwargs["max_file_size"] == callbacks.MAX_UPLOAD_BYTES
+    assert kwargs["max_threads"] == 4
+    assert kwargs["state_session_capacity"] == 16
+    assert kwargs["show_error"] is False

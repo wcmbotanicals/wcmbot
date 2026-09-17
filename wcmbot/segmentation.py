@@ -2,9 +2,8 @@
 
 **Wave-1 (agent A).** The ``Segmenter`` protocol is the only thing downstream
 code depends on. The committed pipeline uses a single classical segmenter;
-``RembgSegmenter`` is an optional accelerator kept *only if the harness shows it
-helps* (and must degrade gracefully when ``rembg`` is absent — HF CPU import
-safety).
+``RembgSegmenter`` is an explicitly selected optional alternative and raises a
+clear error when the dependency is absent (there is no runtime fallback).
 
 Root-cause insight driving this module: the boundary geometry that feeds
 ``normalize.py`` must come from a **clean mask** (bg-distance -> medianBlur ->
@@ -14,11 +13,10 @@ The ``mask_boundary`` helper turns that clean mask into a closed boundary via a
 morphological gradient / erosion-difference — the foundation for reliable corner
 and tab/hole detection.
 
-Ownership boundary: foreground *detection* (the bg-distance + clean-up that is
-common to single-piece and multipiece segmentation) lives once in
-:func:`foreground_mask`. ``ClassicalSegmenter.mask`` adds single-piece component
-selection on top; ``multipiece.find_multipiece_regions`` reuses
-:func:`foreground_mask` and keeps *all* components. Neither re-spells the other.
+Ownership boundary: every segmenter exposes all foreground components through
+``foreground``. :func:`foreground_mask` dispatches to the selected mode;
+single-piece ``mask`` adds component selection while multipiece detection keeps
+all components. Neither consumer re-spells mode selection.
 """
 
 from __future__ import annotations
@@ -33,6 +31,10 @@ from .config import MatcherConfig
 
 @runtime_checkable
 class Segmenter(Protocol):
+    def foreground(self, image_bgr: np.ndarray, cfg: MatcherConfig) -> np.ndarray:
+        """Return every cleaned foreground component as a {0,1} mask."""
+        ...
+
     def mask(self, image_bgr: np.ndarray, cfg: MatcherConfig) -> np.ndarray:
         """Return a uint8 mask with values in {0, 1}, same H×W as the input."""
         ...
@@ -122,14 +124,12 @@ def _bg_distance_raw(image_bgr: np.ndarray) -> np.ndarray:
     return th
 
 
-def foreground_mask(image_bgr: np.ndarray, cfg: MatcherConfig) -> np.ndarray:
+def _classical_foreground_mask(image_bgr: np.ndarray, cfg: MatcherConfig) -> np.ndarray:
     """Detect foreground and clean it (no component selection).
 
     bg-distance (the committed classical detector) -> medianBlur (despeckle) ->
     morphological close (link broken edges) -> open (shave specks). Returns a
-    {0,1} uint8 mask. This is the shared front step for both the single-piece
-    segmenter and multipiece separation; ``rembg`` mode is handled by its own
-    segmenter, not here.
+    {0,1} uint8 mask.
     """
     seg = cfg.segmentation
     raw = _bg_distance_raw(image_bgr)
@@ -179,8 +179,11 @@ class ClassicalSegmenter:
     contour smoothing. Kernel sizes/iters come from ``cfg.segmentation``
     (harness-checked defaults — see ``config.SegmentationConfig``)."""
 
+    def foreground(self, image_bgr: np.ndarray, cfg: MatcherConfig) -> np.ndarray:
+        return _classical_foreground_mask(image_bgr, cfg)
+
     def mask(self, image_bgr: np.ndarray, cfg: MatcherConfig) -> np.ndarray:
-        fg = foreground_mask(image_bgr, cfg)
+        fg = self.foreground(image_bgr, cfg)
         fg = keep_largest_component(fg)
         fg = fill_holes(fg)
         # contour smoothing: a final close knocks off boundary jaggies that would
@@ -198,7 +201,7 @@ class RembgSegmenter:
     matte is thresholded then cleaned with the same component/hole logic as the
     classical path."""
 
-    def mask(self, image_bgr: np.ndarray, cfg: MatcherConfig) -> np.ndarray:
+    def foreground(self, image_bgr: np.ndarray, cfg: MatcherConfig) -> np.ndarray:
         try:
             from rembg import remove  # noqa: PLC0415 - lazy optional dependency
         except ImportError as exc:  # pragma: no cover - exercised only without rembg
@@ -212,9 +215,21 @@ class RembgSegmenter:
             alpha = cut[:, :, 3]
         else:  # some rembg versions return RGB on a black background
             alpha = cv2.cvtColor(cut[:, :, :3], cv2.COLOR_RGB2GRAY)
-        fg = (alpha > 127).astype(np.uint8)
+        return (alpha > 127).astype(np.uint8)
+
+    def mask(self, image_bgr: np.ndarray, cfg: MatcherConfig) -> np.ndarray:
+        fg = self.foreground(image_bgr, cfg)
         fg = keep_largest_component(fg)
         return fill_holes(fg)
+
+
+def foreground_mask(image_bgr: np.ndarray, cfg: MatcherConfig) -> np.ndarray:
+    """Every foreground component from the segmenter selected by ``cfg``.
+
+    Single-piece segmentation narrows this to the largest component; batch
+    detection deliberately keeps them all. Both paths honor ``seg_mode``.
+    """
+    return get_segmenter(cfg).foreground(image_bgr, cfg)
 
 
 def mask_boundary(mask01: np.ndarray) -> np.ndarray:

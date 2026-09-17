@@ -17,7 +17,10 @@ chromium``); deselect with ``-m "not browser"``.
 
 from __future__ import annotations
 
+import json
 import re
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import cv2
@@ -55,6 +58,9 @@ def app_url():
 def _open(page: Page, url: str) -> None:
     page.goto(url)
     expect(page.locator("#location")).to_have_text(views.PROMPT_UPLOAD)
+    expect(page.locator("#pair-view")).to_contain_text(
+        "Placement confirmations appear after a solve."
+    )
 
 
 def _open_settings(page: Page) -> None:
@@ -82,6 +88,19 @@ def test_page_loads_with_template_and_ad(page: Page, app_url: str):
     expect(page.get_by_text(re.compile(r"^Ad\b"))).to_be_visible()
 
 
+def test_direct_solve_api_cannot_bypass_queue(app_url: str):
+    request = urllib.request.Request(
+        f"{app_url}gradio_api/run/partial",
+        data=json.dumps({"data": []}).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        urllib.request.urlopen(request)
+    assert exc.value.code == 404
+    assert "does not accept direct HTTP POST" in exc.value.read().decode()
+
+
 def test_single_piece_solve_cycle_and_diagnostics(page: Page, app_url: str):
     case = next(c for c in load_singles() if c.piece == "grass_piece_1.jpg")
     truth = re.compile(
@@ -98,11 +117,14 @@ def test_single_piece_solve_cycle_and_diagnostics(page: Page, app_url: str):
     expect(page.locator("#pair-view img")).to_be_visible()
 
     # gr.render candidate controls: cycle forward and back.
-    candidates = page.locator("#candidates")
-    first = re.compile(r"Piece 1 — candidate 1/\d+")
+    # Gradio applies a Group's elem_id to both its layout shell and content
+    # node; select the inner node rather than mistaking that nesting for two
+    # confirmation components.
+    candidates = page.locator("#confirmation-piece-1:visible").last
+    first = re.compile(r"Piece 1 candidates:\s*1/\d+")
     expect(candidates).to_contain_text(first)
     candidates.get_by_role("button", name="Next ▶").click()
-    expect(candidates).to_contain_text(re.compile(r"Piece 1 — candidate 2/\d+"))
+    expect(candidates).to_contain_text(re.compile(r"Piece 1 candidates:\s*2/\d+"))
     expect(location).not_to_have_text(truth)
     candidates.get_by_role("button", name="◀ Prev").click()
     expect(candidates).to_contain_text(first)
@@ -153,6 +175,22 @@ def test_multipiece_streams_every_piece(page: Page, app_url: str):
     )
     expect(page.locator("#location tbody tr")).to_have_count(count)
     expect(page.locator("#overview img")).to_be_visible()
+    # Every solved piece keeps its own confirmation; streamed renders must not
+    # replace the prior pieces with only the latest one.
+    page.wait_for_function(
+        "expected => new Set([...document.querySelectorAll("
+        "'#pair-view [id^=\"confirmation-piece-\"]')].map(e => e.id)).size "
+        "=== expected",
+        arg=count,
+        timeout=SOLVE_TIMEOUT_MS,
+    )
+    for piece_index in range(1, count + 1):
+        group = page.locator(f"#confirmation-piece-{piece_index}:visible").last
+        # Gradio marks off-screen images loading=lazy, so visibility depends on
+        # scroll position; every confirmation must nonetheless own its image.
+        expect(group.locator("img").first).to_have_attribute(
+            "src", re.compile(r"image\.webp$")
+        )
 
 
 def test_stream_locks_session_controls_until_done(page: Page, app_url: str):
@@ -177,16 +215,27 @@ def test_stream_locks_session_controls_until_done(page: Page, app_url: str):
     for control in locked:
         expect(control).to_be_disabled()
     expect(page.locator("#piece-input input[type=file]")).to_have_count(0)
-    candidate_buttons = page.locator("#candidates button")
+    # Completed pieces are reviewable immediately; the rest of the batch keeps
+    # solving while this piece's own candidate switcher remains live.
+    page.wait_for_function(
+        "() => /Solving \\d+\\/\\d+ pieces/.test("
+        "document.querySelector('#summary').innerText) && "
+        "document.querySelectorAll('#pair-view button:enabled').length > 0",
+        timeout=SOLVE_TIMEOUT_MS,
+    )
+    candidate_buttons = page.locator("#pair-view button:enabled")
     expect(candidate_buttons).not_to_have_count(0)
-    expect(page.locator("#candidates button:enabled")).to_have_count(0)
+    first_piece = page.locator("#confirmation-piece-1:visible").last
+    expect(first_piece).to_contain_text(re.compile(r"candidates:\s*1/\d+"))
+    first_piece.get_by_role("button", name="Next ▶").click()
+    expect(first_piece).to_contain_text(re.compile(r"candidates:\s*2/\d+"))
 
     expect(summary).to_contain_text(
         f"Solved {count}/{count} pieces", timeout=SOLVE_TIMEOUT_MS
     )
     for control in locked:
         expect(control).to_be_enabled()
-    expect(page.locator("#candidates button:disabled")).to_have_count(0)
+    expect(page.locator("#pair-view button:disabled")).to_have_count(0)
 
     # Unlocked, a frame change resets the session cleanly.
     _choose(page, "Template rotation (degrees)", "180")
@@ -234,7 +283,7 @@ def test_new_solve_clears_the_previous_sessions_candidate_buttons(
     _open_settings(page)
     page.get_by_label("Multipiece mode (batch)").uncheck()
     _upload(page, PIECES / case.template_id / case.piece)
-    expect(page.locator("#candidates button:enabled")).not_to_have_count(
+    expect(page.locator("#pair-view button:enabled")).not_to_have_count(
         0, timeout=SOLVE_TIMEOUT_MS
     )
 
@@ -244,7 +293,7 @@ def test_new_solve_clears_the_previous_sessions_candidate_buttons(
         window.__t = {};
         const stamp = () => {
           const now = performance.now();
-          const live = document.querySelectorAll("#candidates button:enabled");
+          const live = document.querySelectorAll("#pair-view button:enabled");
           if (live.length === 0 && window.__t.cleared === undefined)
             window.__t.cleared = now;
           const summary = document.querySelector("#summary").innerText;

@@ -13,9 +13,8 @@ masked mean subtracted per combo at ``finalize`` — a masked ``TM_CCOEFF``
 ground-truth cases (user decision: overall matches outrank subsets),
 re-measured under the faithful full-map prior + threaded search (2026-07-02):
 
-  - ``gray_ccoeff``: **71/73** — singles 19/20 (piece_2 mis-placed on the
-    clean template yet correct under BOTH 2 px and 4 px registration jitter —
-    a razor-thin tie, see the plan doc's forensics), multipiece 25/25 + 27/28.
+  - ``gray_ccoeff``: **71/73** on the current calibrated gate — singles 20/20,
+    multipiece 25/25 + 26/28.
   - ``binary`` (crisp median-threshold, the Wave-2 pick): **69/73** —
     singles 20/20 but multipiece 24/25 + 25/28, sitting on the per-grid
     floor with no headroom. Deleted; recover from git (`e2f1701`, or Wave

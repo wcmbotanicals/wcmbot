@@ -11,9 +11,13 @@ RUN apt-get update \
 WORKDIR /app
 COPY . .
 
-# Editable install: the template registry and media/ live at the repo root
-# (wcmbot.templates.BASE_DIR), so the package must run from this checkout.
 RUN pip install --no-cache-dir -e .
+
+# The public Space does not need root at runtime. Its home remains writable for
+# Gradio's bounded cache while the root-owned application checkout stays
+# read-only to the service account.
+RUN useradd --create-home --uid 10001 appuser
+USER appuser
 
 EXPOSE 7860
 ENTRYPOINT ["python", "-u", "-m", "wcmbot.app.main"]

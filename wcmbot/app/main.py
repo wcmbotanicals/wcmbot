@@ -15,7 +15,7 @@ import gradio as gr
 import pillow_heif
 
 from ..templates import load_template_registry
-from .callbacks import AppRuntime
+from .callbacks import MAX_UPLOAD_BYTES, AppRuntime
 from .interface import build_interface
 
 
@@ -72,7 +72,14 @@ def build_app(args: argparse.Namespace) -> gr.Blocks:
 def launch_kwargs(args: argparse.Namespace) -> dict[str, object]:
     """``Blocks.launch`` keyword arguments for parsed CLI args (Gradio 6: the
     theme is a launch parameter)."""
-    kwargs: dict[str, object] = {"theme": gr.themes.Soft()}
+    kwargs: dict[str, object] = {
+        "theme": gr.themes.Soft(),
+        "max_file_size": MAX_UPLOAD_BYTES,
+        "max_threads": 4,
+        "state_session_capacity": 16,
+        "show_error": False,
+        "enable_monitoring": False,
+    }
     if args.accessible:
         kwargs["server_name"] = "0.0.0.0"
     return kwargs

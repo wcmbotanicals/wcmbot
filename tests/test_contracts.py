@@ -30,6 +30,7 @@ from wcmbot.imaging import (
     rotate_expand_matrix,
     rotate_quadrant,
     to_bgr,
+    transform_points,
 )
 from wcmbot.payload import Match, MatchPayload
 from wcmbot.pipeline import piece_front_end
@@ -101,6 +102,57 @@ def test_config_is_frozen():
     with pytest.raises(FrozenInstanceError):
         cfg.cols = 99  # type: ignore[misc]
     assert isinstance(cfg, MatcherConfig)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"cols": 0}, "cols"),
+        ({"crop_x": -1}, "crop_x"),
+        ({"scale_window": (1.2, 0.8)}, "scale_window"),
+        ({"rotations": ()}, "rotations"),
+        ({"rotations": (45,)}, "rotations"),
+        ({"top_match_count": 0}, "top_match_count"),
+        ({"max_input_px": 0}, "max_input_px"),
+        ({"engine": "mystery"}, "engine"),
+        ({"backend": "mystery"}, "backend"),
+        ({"seg_kernel_size": 0}, "kernel_size"),
+        ({"grid_cal_pitch_x": 0}, "pitches"),
+    ],
+)
+def test_config_rejects_invalid_domains(overrides, message):
+    with pytest.raises(ValueError, match=message):
+        build_matcher_config(overrides)
+
+
+def test_config_canonicalizes_sequence_fields_for_hash_and_rotation_contract():
+    cfg = build_matcher_config(
+        {"scale_window": [0.9, 1.1], "rotations": [0, 90, 360, -90]}
+    )
+    assert cfg.scale_window == (0.9, 1.1)
+    assert cfg.rotations == (0, 90, 270)
+    assert isinstance(hash(cfg), int)
+
+
+def test_config_canonicalizes_all_numeric_values_for_hash_safety():
+    cfg = MatcherConfig(
+        cols=np.array(36),
+        tilt_range_deg=np.array(2.0),
+        segmentation=SegmentationConfig(kernel_size=np.array(7)),
+        calibration=GridCalibration(offset_x="1", pitch_y=np.array(1.0)),
+    )
+    assert cfg.cols == 36 and isinstance(cfg.cols, int)
+    assert cfg.tilt_range_deg == 2.0 and isinstance(cfg.tilt_range_deg, float)
+    assert cfg.calibration.offset_x == 1.0
+    assert isinstance(hash(cfg), int)
+    with pytest.raises(ValueError, match="rotations"):
+        MatcherConfig(rotations=(False,))
+    with pytest.raises(ValueError, match="scale_window"):
+        MatcherConfig(scale_window=(True, 1.0))
+    with pytest.raises(ValueError, match="tilt_range_deg"):
+        MatcherConfig(tilt_range_deg=False)
+    with pytest.raises(ValueError, match="pitch_x"):
+        GridCalibration(pitch_x=True)
 
 
 # --- templates ------------------------------------------------------------- #
@@ -176,9 +228,20 @@ def test_rotate_quadrant_is_clockwise():
     assert out[0, 1] == 1
 
 
-def test_rotate_expand_matrix_grows_canvas():
-    _, (nw, nh) = rotate_expand_matrix((10, 10), 45)
-    assert nw >= 10 and nh >= 10
+@pytest.mark.parametrize(
+    ("shape", "angle"), [((10, 10), 45), ((10, 10), -36.75), ((100, 120), 45)]
+)
+def test_rotate_expand_matrix_grows_canvas_without_clipping(shape, angle):
+    matrix, (nw, nh) = rotate_expand_matrix(shape, angle)
+    h, w = shape
+    assert nw >= w and nh >= h
+    corners = transform_points(
+        np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], dtype=float),
+        matrix,
+    )
+    assert corners.min() >= 0
+    assert corners[:, 0].max() <= nw - 1
+    assert corners[:, 1].max() <= nh - 1
 
 
 def test_to_bgr_channels():
@@ -274,8 +337,8 @@ def test_prepare_template_rotates_calibration():
     at0 = prepare_template(template_bgr, cfg)
     assert (at0.grid.origin_x, at0.grid.origin_y) == pytest.approx((9.25, 4.74))
     at180 = prepare_template(template_bgr, cfg, rotation=180)
-    assert at180.grid.origin_x == pytest.approx(1620 * (1 - 0.9917) - 9.25)
-    assert at180.grid.origin_y == pytest.approx(1260 * (1 - 0.995) - 4.74)
+    assert at180.grid.origin_x == pytest.approx(1620 * (1 - 0.9917) - 9.25 - 1)
+    assert at180.grid.origin_y == pytest.approx(1260 * (1 - 0.995) - 4.74 - 1)
 
 
 def test_find_piece_rejects_mismatched_prepare_cfg():
@@ -287,6 +350,18 @@ def test_find_piece_rejects_mismatched_prepare_cfg():
     mismatched = build_matcher_config({"grid_cal_offset_x": 5.0})
     with pytest.raises(ValueError, match="re-prepare"):
         find_piece(np.zeros((40, 40, 3), np.uint8), prepared, mismatched)
+
+
+def test_prepared_template_owns_immutable_pixels():
+    source = np.zeros((20, 30, 3), np.uint8)
+    prepared = prepare_template(source, build_matcher_config())
+    source[:] = 255
+    assert not prepared.rgb.flags.writeable
+    assert int(prepared.rgb.max()) == 0
+    with pytest.raises(ValueError):
+        prepared.rgb.flags.writeable = True
+    with pytest.raises(ValueError):
+        prepared.rgb[0, 0] = 1
 
 
 # --- payload --------------------------------------------------------------- #

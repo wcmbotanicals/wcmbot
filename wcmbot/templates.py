@@ -14,7 +14,15 @@ from pathlib import Path
 from .config import MatcherConfig, build_matcher_config
 from .geometry import TEMPLATE_ROTATIONS
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+_SOURCE_BASE_DIR = Path(__file__).resolve().parent.parent
+# Source/editable installs keep assets beside the checkout. setup.py copies
+# the four runtime assets under the package for relocatable wheel installs.
+_WHEEL_BASE_DIR = Path(__file__).resolve().parent / "_runtime"
+BASE_DIR = (
+    _SOURCE_BASE_DIR
+    if (_SOURCE_BASE_DIR / "media" / "templates" / "templates.json").is_file()
+    else _WHEEL_BASE_DIR
+)
 TEMPLATE_CONFIG_PATH = BASE_DIR / "media" / "templates" / "templates.json"
 
 
