@@ -118,6 +118,44 @@ def test_hf_sync_stores_binary_media_through_xet():
     assert "git push" not in workflow
 
 
+def test_hf_sync_snapshot_tracks_every_binary_with_lfs(tmp_path):
+    # The upload replaces the Space's .gitattributes with the snapshot's. The
+    # Hub stores binaries as LFS/Xet pointers and the Space's checkout only
+    # materializes paths tracked with filter=lfs, so an untracked binary
+    # deploys as a pointer file (v0.10.0 crashed loading grass_puzzle.png).
+    workflow = (ROOT / ".github" / "workflows" / "hfsync.yml").read_text()
+    appended = re.findall(r"printf '%s\\n' '([^']+)' >> \.gitattributes", workflow)
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    subprocess.run(["git", "init", "-q", str(snapshot)], check=True)
+    (snapshot / ".gitattributes").write_text(
+        (ROOT / ".gitattributes").read_text() + "".join(f"{r}\n" for r in appended)
+    )
+    tracked = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
+    ).stdout.decode()
+    binaries = []
+    for path in filter(None, tracked.split("\0")):
+        data = (ROOT / path).read_bytes()
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            binaries.append(path)
+            continue
+        if b"\0" in data:
+            binaries.append(path)
+    assert "media/templates/grass_puzzle.png" in binaries
+    attrs = subprocess.run(
+        ["git", "-c", "core.attributesFile=", "check-attr", "filter", "--", *binaries],
+        cwd=snapshot,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    untracked = [line for line in attrs if not line.endswith(": filter: lfs")]
+    assert not untracked, untracked
+
+
 def test_wheel_contains_runtime_media(tmp_path):
     # Building needs the build backend, which the Space install (core deps
     # only — CI's core-deps job) does not have; the dev job runs this.
