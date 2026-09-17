@@ -107,8 +107,8 @@ def test_rotate_calibration_identity_is_rotation_invariant():
         rotate_calibration(GridCalibration(), 90, (280, 360))
 
 
-def test_rotate_calibration_180_sample_puzzle_values():
-    # The shipped sample_puzzle calibration on its actual cropped extent: at
+def test_rotate_calibration_180_maze_puzzle_values():
+    # The shipped maze_puzzle calibration on its actual cropped extent: at
     # 180° (its registry default_rotation) the grid-box far corner becomes the
     # new origin — offset' = extent·(1 − pitch) − offset − 1 per axis.
     cal = GridCalibration(offset_x=9.25, offset_y=4.74, pitch_x=0.9917, pitch_y=0.995)

@@ -15,6 +15,8 @@ A clean core-deps-only install run of the non-browser suite lives in CI
 
 from __future__ import annotations
 
+import csv
+import json
 import os
 import re
 import subprocess
@@ -36,6 +38,27 @@ def _run(code: str) -> subprocess.CompletedProcess[str]:
         text=True,
         check=False,
     )
+
+
+def test_piece_fixtures_are_exactly_the_regression_corpus():
+    expected: set[str] = set()
+    with (ROOT / "eval" / "data" / "singles.csv").open(newline="") as handle:
+        for case in csv.DictReader(handle):
+            expected.add(f"media/pieces/{case['template_id']}/{case['piece']}")
+
+    multipiece = json.loads(
+        (ROOT / "eval" / "data" / "multipiece_expected.json").read_text()
+    )
+    expected.update(
+        f"media/pieces/{multipiece['template_id']}/{name}"
+        for name in multipiece["grids"]
+    )
+    actual = {
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "media" / "pieces").rglob("*")
+        if path.is_file()
+    }
+    assert actual == expected
 
 
 def test_app_boot_and_solve_import_no_optional_extras():
@@ -103,7 +126,7 @@ def test_wheel_contains_runtime_media(tmp_path):
         "media/muspan_logo.png",
         "media/templates/templates.json",
         "media/templates/grass_puzzle.png",
-        "media/templates/sample_puzzle.png",
+        "media/templates/maze_puzzle.png",
     ):
         assert f"wcmbot/_runtime/{asset}" in names, asset
     env = {**os.environ, "PYTHONPATH": str(extracted)}
@@ -150,7 +173,7 @@ def test_docker_context_excludes_local_and_nonruntime_data():
         "!media/templates/",
         "!media/templates/templates.json",
         "!media/templates/grass_puzzle.png",
-        "!media/templates/sample_puzzle.png",
+        "!media/templates/maze_puzzle.png",
     }
     assert set(rules) - {rule for rule in rules if rule.startswith("!")} == {
         "**",

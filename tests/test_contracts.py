@@ -184,7 +184,7 @@ def test_registry_rejects_quarter_turn_default_rotation(tmp_path):
 
 def test_registry_loads_both_templates():
     reg = load_template_registry()
-    assert {"sample_puzzle", "grass_puzzle"} <= set(reg.templates)
+    assert {"maze_puzzle", "grass_puzzle"} <= set(reg.templates)
     grass = reg.get("grass_puzzle")
     assert (grass.rows, grass.cols) == (28, 36)
     assert (grass.crop_x, grass.crop_y) == (5, 7)
@@ -297,7 +297,7 @@ def test_crop_border_symmetric():
     img = np.zeros((100, 120, 3), dtype=np.uint8)
     out = crop_border(img, 5, 7)  # px per side
     assert out.shape[:2] == (100 - 2 * 7, 120 - 2 * 5)  # (h-2cy, w-2cx)
-    # no-op for 0/0 (sample_puzzle), and rejects oversized / negative crops
+    # no-op for 0/0 (maze_puzzle), and rejects oversized / negative crops
     assert crop_border(img, 0, 0).shape == img.shape
     with pytest.raises(ValueError):
         crop_border(img, 60, 0)
@@ -321,8 +321,8 @@ def test_prepare_template_crops_rotates_registers():
 
 def test_prepare_template_rotates_calibration():
     # Registry calibrations are fit in the 0° post-crop frame; preparing at 180
-    # (sample_puzzle's registry default_rotation) must transform them — applying
-    # the raw offsets there would mis-place the grid by ~(5, 3)px on sample.
+    # (maze_puzzle's registry default_rotation) must transform them — applying
+    # the raw offsets there would mis-place the grid by ~(5, 3)px on maze.
     cfg = build_matcher_config(
         {
             "cols": 36,

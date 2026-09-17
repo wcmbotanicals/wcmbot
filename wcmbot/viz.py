@@ -65,7 +65,7 @@ GRID_MARGIN_FRAC = 1.0  # label margin around the image
 # Outside row/col number height, per unit of the COLUMN pitch (what spaces the
 # top/bottom numbers): a 2-digit number spans ~3/4 of a column, leaving a clear
 # gap between neighbours (0.44 crowded them), and the app's numbers stay close
-# to their long-standing 17.6 px (15/17 px on grass/sample, whose cells are
+# to their long-standing 17.6 px (15/17 px on grass/maze, whose cells are
 # 40 x 35 / 45 x 45 px there — sizing by the smaller side shrank grass's to 13).
 GRID_MARGIN_LABEL_FRAC = 0.38
 GRID_LABEL_COLOR = (0, 0, 0)

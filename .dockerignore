@@ -15,7 +15,7 @@
 !media/templates/
 !media/templates/templates.json
 !media/templates/grass_puzzle.png
-!media/templates/sample_puzzle.png
+!media/templates/maze_puzzle.png
 
 # Never bake host interpreter artefacts back into the read-only app tree.
 **/__pycache__/

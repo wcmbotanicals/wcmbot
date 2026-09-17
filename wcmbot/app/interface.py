@@ -30,6 +30,35 @@ QUEUE_MAX_SIZE = 3
 
 assert QUEUE_MAX_SIZE * SOLVE_TIME_LIMIT_SECONDS < CACHE_MAX_AGE_SECONDS
 
+# Gradio 6.27 clears a populated Image before it reads a replacement drop, with
+# a render-tick await between those operations. Some browsers invalidate the
+# native DataTransfer during that await: the first drop only clears the old
+# image and the user must drop again. Capture the File objects synchronously,
+# then drive Gradio's own clear + hidden uploader from that single drop.
+REPLACEMENT_DROP_JS = r"""() => {
+  if (window.__wcmbotReplacementDropInstalled) return;
+  window.__wcmbotReplacementDropInstalled = true;
+  document.addEventListener("drop", event => {
+    if (!(event.target instanceof Element)) return;
+    const root = event.target.closest("#piece-input");
+    const files = event.dataTransfer?.files;
+    const clear = root?.querySelector('button[aria-label="Remove Image"]');
+    if (!root || !clear || !files?.length) return;
+
+    const saved = new DataTransfer();
+    for (const file of files) saved.items.add(file);
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    clear.click();
+    setTimeout(() => {
+      const input = document.querySelector('#piece-input input[type="file"]');
+      if (!input) return;
+      input.files = saved.files;
+      input.dispatchEvent(new Event("change", {bubbles: true}));
+    }, 0);
+  }, true);
+}"""
+
 
 def build_interface(runtime: AppRuntime) -> gr.Blocks:
     """Assemble the app around a runtime (registry + config overrides)."""
@@ -49,6 +78,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
         # Random advertisement banner per session (key feature).
         ad_banner = gr.HTML()
         demo.load(fn=ads.random_ad, outputs=[ad_banner], api_visibility="private")
+        demo.load(fn=None, js=REPLACEMENT_DROP_JS, api_visibility="private")
 
         session = gr.State(None, time_to_live=SESSION_TTL_SECONDS)
 

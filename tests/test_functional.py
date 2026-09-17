@@ -98,12 +98,10 @@ def test_overall_gate_passes(verdict, singles_results):
 
 @pytest.mark.e2e
 def test_sample_default_180_rotation_maps_a_known_piece(singles_results):
-    """The app's sample template defaults to 180°, while the frozen singles
+    """The app's maze template defaults to 180°, while the frozen singles
     are measured at 0°. Pin the real image/frame transform, not only grid math.
     """
-    case = next(
-        r.case for r in singles_results if r.case.template_id == "sample_puzzle"
-    )
+    case = next(r.case for r in singles_results if r.case.template_id == "maze_puzzle")
     spec = load_template_registry().get(case.template_id)
     cfg, prepared = prepare_registered_template(spec, rotation=spec.default_rotation)
     payload = find_piece(load_bgr(str(spec.piece_dirs[0] / case.piece)), prepared, cfg)

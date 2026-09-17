@@ -26,7 +26,7 @@ it **once at template load** (in ``pipeline``), before the correlation field, th
 stored RGB, and grid registration are built. The crop is baked into the cropped
 template that flows downstream — it does **not** thread through the pipeline as a
 parameter, and ``geometry`` registers the grid on the already-cropped image
-(origin 0). Faithful to the legacy preprocessing; ``sample_puzzle`` uses ``0/0``.
+(origin 0). Faithful to the legacy preprocessing; ``maze_puzzle`` uses ``0/0``.
 """
 
 from __future__ import annotations
@@ -99,7 +99,7 @@ class GridCalibration:
     ``offset_*`` shift the grid origin (px); ``pitch_*`` scale the cell size
     (multiplicative; 1.0 = the naive extent/count). Values are defined in the
     template's **0° post-crop frame** — the frame the registry fits were
-    performed in. A template prepared at another cardinal rotation (sample's
+    performed in. A template prepared at another cardinal rotation (maze's
     registry ``default_rotation`` is 180) gets the value transformed by
     ``geometry.rotate_calibration`` inside ``pipeline.prepare_template``; raw
     values are only frame-correct at 0°. Identity by default, so an
@@ -107,7 +107,7 @@ class GridCalibration:
 
     Derived by least-squares-fitting known-position pieces' matched core centres to
     their cells: grass on its 4 corner pieces (leakage-free, generalises to 58
-    held-out interior pieces), sample on its 13 gate singles (LOO-validated; a
+    held-out interior pieces), maze on its 13 gate singles (LOO-validated; a
     residual ~13px dewarp curvature is irreducible under a linear grid). See
     ``reimplementation_plan.md`` Wave 2.6.
     """
@@ -147,13 +147,13 @@ class MatcherConfig:
     # Small ± tilt refine (deg) around the deskew-leveled piece. This is NOT a
     # hedge: it covers print-to-cut rotation tolerance — the printed image can
     # sit rotated ~1-2° relative to the die-cut outline, which contour-based
-    # deskew cannot see by definition (measured on piece_3). 0 disables.
+    # deskew cannot see by definition (measured on maze_piece_3). 0 disables.
     tilt_range_deg: float = 2.0
     tilt_step_deg: float = 2.0
     top_match_count: int = 5
     # Weight of the soft cell-centre proximity prior added to the raw
     # correlation (the adopted soft prior). Harness-derived, not grandfathered:
-    # swept {0, 0.015, 0.03, 0.06, 0.12} — 0/0.015 fail piece_3 (its all-tab
+    # swept {0, 0.015, 0.03, 0.06, 0.12} — 0/0.015 fail maze_piece_3 (its all-tab
     # maze print ties without the prior), 0.12 overweights (drags matches to
     # jitter-shifted cell centres, fails grass_piece_3 at 4px jitter); 0.06
     # alone passes clean + 2px + 4px jitter with the widest worst-case margin.
@@ -166,7 +166,7 @@ class MatcherConfig:
     # 3.0 GiB peak per solve. Swept {none, 24, 12, 8, 6, 4, 3, 2, 1} MP: <=2 MP
     # breaks detection on the crowded grid (total 70, then 45); 3-12 MP hold 71
     # with tabs 45/45, no flips and the thinnest margin (.0073) untouched, but
-    # 3/4 MP nudge piece_5 below .02 (pre-set confidence rule); of the passing
+    # 3/4 MP nudge maze_piece_5 below .02 (pre-set confidence rule); of the passing
     # caps 6 MP is fastest (0.48 s, +0.40 GiB on the 37.5 MP photo) and passes
     # 2/4 px jitter. Cost: grass_piece_6 (19 MP) margin .152 -> .120.
     max_input_px: int | None = 6_000_000

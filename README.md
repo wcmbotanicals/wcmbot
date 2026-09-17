@@ -128,7 +128,7 @@ piece) and runs as a non-root user in accessible mode by default.
 
 ```bash
 # Export at default DPI (150), fade (--alpha 0.5) and the template's default rotation
-python -m wcmbot.cli.export_grid sample_puzzle
+python -m wcmbot.cli.export_grid maze_puzzle
 
 # Custom DPI / template opacity / rotation (0 or 180) / output path
 python -m wcmbot.cli.export_grid grass_puzzle --dpi 300 --alpha 0.65 --rotation 180 --output out.png
@@ -176,7 +176,7 @@ wcmbot/
 ├── app.py                     # HuggingFace Spaces entry shim
 ├── media/
 │   ├── templates/             # Template images + registry (templates.json)
-│   └── pieces/                # Sample piece photos
+│   └── pieces/                # Regression-corpus piece photos
 ├── wcmbot/
 │   ├── config.py              # MatcherConfig + overrides
 │   ├── segmentation.py        # bg-distance foreground masks

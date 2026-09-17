@@ -9,7 +9,7 @@ RUNTIME_MEDIA = (
     Path("media/muspan_logo.png"),
     Path("media/templates/templates.json"),
     Path("media/templates/grass_puzzle.png"),
-    Path("media/templates/sample_puzzle.png"),
+    Path("media/templates/maze_puzzle.png"),
 )
 
 cmdclass = versioneer.get_cmdclass()

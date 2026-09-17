@@ -236,7 +236,7 @@ def test_template_view_grid_is_the_prepared_calibrated_lattice(runtime):
     # The overlay must number the cells the matcher reports (row, col) in: the
     # prepared template's calibrated, rotation-mapped lattice — not a uniform
     # rows x cols split of the image (up to ~9 template px off at the edges).
-    cfg, template = runtime.prepared("sample_puzzle", 180)
+    cfg, template = runtime.prepared("maze_puzzle", 180)
     view = views.template_view(template, True, None)
     assert np.array_equal(view, draw_grid_on_template(template.rgb, template.grid))
     uniform = register_grid(template.shape, replace(cfg, calibration=GridCalibration()))

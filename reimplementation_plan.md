@@ -4,7 +4,7 @@
 
 `wcmbot` is a Gradio app + CV pipeline that, given a photo of a jigsaw piece, finds
 its grid cell `(row, col)` and rotation in a puzzle template (36×28 grid; two
-registered puzzles: `sample_puzzle`, `grass_puzzle`).
+registered puzzles: `maze_puzzle`, `grass_puzzle`).
 
 The legacy codebase decayed (`matcher.py` 5072 lines, `app.py` 1919 lines with
 127-element callback tuples, env-var tuning, dead config, a bolt-on low-score
@@ -27,7 +27,7 @@ outrank subsets:
   Wave 2.7 retired the grass `hsv` seg override (20 + 25 + 26; a deliberate,
   user-accepted −1 from Wave 2.6's 72 — one difficult-grid near-tie traded for
   a single general segmenter; was 71 = 19 + 25 + 27 at the gray_ccoeff
-  adoption, when `piece_2` was the known-miss). A change fixing three cases and
+  adoption, when `maze_piece_2` was the known-miss). A change fixing three cases and
   breaking one passes; any net regression fails. Failing cases are named in the
   report, never hidden (current known-misses: `difficult_multipiece` region 24,
   a right-edge impostor, and region 15, the Wave-2.7 near-tie — see Open
@@ -127,7 +127,7 @@ tests/               # test_contracts.py (live pins), test_functional.py (the li
   `geometry.core_side_to_scale`), `tabs_x/tabs_y`, `core_corners` (TL,TR,BR,BL),
   `side_profiles` `[top,right,bottom,left]`, `confidence` (diagnostics only,
   **never** a fallback switch). A tab = outward protrusion; holes/flats count 0 —
-  matches the frozen ground truth (hence `piece_1` = (0,0)).
+  matches the frozen ground truth (hence `maze_piece_1` = (0,0)).
 - **`PreparedTemplate{rgb, grid}`** (+ derived `.shape`; identity semantics +
   weakref support — see engine cache): all template-side work (border-crop →
   cardinal rotation → grid registration) resolved **once** by
@@ -227,10 +227,10 @@ set-match + tab floor; jitter = `--jitter PX` template shift):
 | Axis | Winner | Losers (deleted) — why |
 |---|---|---|
 | A normalizer | `turning_angle` (45/45 real-piece tabs) | `harris_rect`: 9/45 — Harris on a binary mask fires on tab/hole shoulders as readily as core corners. |
-| B representation | **`gray_ccoeff`** — re-adopted Wave 2.5 under the aggregate gate + faithful prior: **71/73** (19/20 singles; 25/25 + 27/28 multi; 20/20 @ 2px AND 4px jitter) | crisp `binary` (the Wave-2 pick, when all-singles-exact was the hard gate): 69/73 — 20/20 singles but 24/25 + 25/28, sitting ON the per-grid floor; `edge`: 6/20. gray's known-miss piece_2 loses to rot=270 (6,29) by .0028 clean yet places correctly under both jitters (forensics: Wave 2.5 phase 4). |
-| D grid scoring | `soft` (20/20 clean, 20/20 @2px, 20/20 @4px at weight .06) | `cells`: 4/20 (samples off-peak); `cell_window`: 19/20 singles AND fails both multipiece grids (21/25, 23/28 < 24) + strictly worse under jitter; `none`: 19/20 (piece_3 ties without the prior). |
+| B representation | **`gray_ccoeff`** — re-adopted Wave 2.5 under the aggregate gate + faithful prior: **71/73** (19/20 singles; 25/25 + 27/28 multi; 20/20 @ 2px AND 4px jitter) | crisp `binary` (the Wave-2 pick, when all-singles-exact was the hard gate): 69/73 — 20/20 singles but 24/25 + 25/28, sitting ON the per-grid floor; `edge`: 6/20. gray's known-miss maze_piece_2 loses to rot=270 (6,29) by .0028 clean yet places correctly under both jitters (forensics: Wave 2.5 phase 4). |
+| D grid scoring | `soft` (20/20 clean, 20/20 @2px, 20/20 @4px at weight .06) | `cells`: 4/20 (samples off-peak); `cell_window`: 19/20 singles AND fails both multipiece grids (21/25, 23/28 < 24) + strictly worse under jitter; `none`: 19/20 (maze_piece_3 ties without the prior). |
 | sep. method | `contours` (25/25 + 28/28 regions) | `watershed`: 17/28 regions on the crowded grid (distance peaks merge neighbours — a detection ceiling below the 24 minimum). |
-| soft weight | **0.06** | swept {0, .015, .03, .06, .12}: 0/.015 fail piece_3; .03 (the legacy value) passes clean but drops piece_3 at 4px jitter; .12 overweights (drags toward shifted centres, fails grass_piece_3 @4px). 0.06 alone passes everything with the widest worst-case margin. |
+| soft weight | **0.06** | swept {0, .015, .03, .06, .12}: 0/.015 fail maze_piece_3; .03 (the legacy value) passes clean but drops maze_piece_3 at 4px jitter; .12 overweights (drags toward shifted centres, fails grass_piece_3 @4px). 0.06 alone passes everything with the widest worst-case margin. |
 | grass seg | ~~keep `hsv` registry override~~ → **`bg_distance` everywhere (Wave 2.7)** | The Wave-2 verdict (bg_distance dropped grass_piece_4 at margin .0015) no longer held when re-measured post-gray_ccoeff/calibration: grass_piece_4 survives at .042, and the cost had moved to one difficult-grid near-tie (region 15, margin .0002). User accepted the −1 (72→71) to retire the second classical mode and its hardcoded per-template ranges. |
 
 Search (axis C, not config): single-pass position × 4 cardinals × ±2° tilt
@@ -267,15 +267,15 @@ refine × coarse-to-fine scale refine around the front-end estimate.
 - **2.5 — Sweeping review follow-ups (speed + gate re-spec + axis-B switch):
   DONE** — harness instrumentation; threaded search (bit-identical);
   faithful full-map soft prior; aggregate-ratchet gate (user re-spec) +
-  `gray_ccoeff` adoption (71/73); piece_2/registration forensics;
+  `gray_ccoeff` adoption (71/73); maze_piece_2/registration forensics;
   unconditional coarse-pyramid+ROI search (0.82 s/piece, grids ~4–5 s —
   from ~6 s/piece and ~90–110 s at wave start); torch on-device field cache
   (torch measured 2.5 s/piece on MPS — parity-checked seam, NOT a speed
   path). See Progress.
 - **2.6 — Die-cut grid calibration: DONE.** Fit a per-template `GridCalibration`
   (grid origin offset + per-axis pitch) aligning the registered grid to the
-  physical die-cut grid, resolving the piece_2 known-miss. Independent anchors
-  (grass: 4 corner pieces; sample: LOO over its 13 singles), leakage-free CV,
+  physical die-cut grid, resolving the maze_piece_2 known-miss. Independent anchors
+  (grass: 4 corner pieces; maze: LOO over its 13 singles), leakage-free CV,
   wired through `config`/`geometry`/`templates.json`, gate re-frozen at **72**.
   See Progress + Open risks.
 - **2.7 — hsv retirement: DONE.** Deleted the grass `hsv` seg override and the
@@ -331,15 +331,15 @@ refine × coarse-to-fine scale refine around the front-end estimate.
 
 ## Open risks
 
-- **piece_2 — RESOLVED (Wave 2.6 die-cut grid calibration).** Was the known-miss:
+- **maze_piece_2 — RESOLVED (Wave 2.6 die-cut grid calibration).** Was the known-miss:
   a self-similar maze print gave a rot-90/270 impostor *pack* (clean top-5 all
   impostors within .0083, truth just below, correct only under jitter), sitting on
   a real registration offset — the die-cut grid is shifted from the registered
-  full-extent grid by ~(+6,+2)px on sample / ~(−3.5,−2)px on grass. Wave 2.6 fit
+  full-extent grid by ~(+6,+2)px on maze / ~(−3.5,−2)px on grass. Wave 2.6 fit
   and shipped a per-template calibration (grid origin + per-axis pitch; see the
   Wave 2.6 note + `config.GridCalibration`), which aligns the soft prior to where
-  truths land: piece_2 now places correct **clean (margin .0122) AND at 2px/4px
-  jitter**, and the thin singles margins *widened* (piece_3 .0040→.0073, piece_5
+  truths land: maze_piece_2 now places correct **clean (margin .0122) AND at 2px/4px
+  jitter**, and the thin singles margins *widened* (maze_piece_3 .0040→.0073, maze_piece_5
   .0041→.0196). This was an input fix, not weight-twiddling.
 - **difficult grid — two misses (26/28).** (1) Region 24's true home is edge
   cell (9,35); it places at (17,12) with margin ~.06 — confidently wrong.
@@ -352,12 +352,12 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   identical to the retired hsv; morphology sweeps can't separate them). Any
   future matching-representation work should watch both.
 - **Singles margins remain thinnish on the hard cases but improved** (post-Wave
-  2.6: piece_3 ~.0073 is the thinnest passing, then piece_2 ~.0122; magnitudes
+  2.6: maze_piece_3 ~.0073 is the thinnest passing, then maze_piece_2 ~.0122; magnitudes
   are CCOEFF-scale ~0.19–0.26). Any future change must watch these, not just
   pass/fail.
-- **sample has irreducible dewarp warp.** sample is a manually polygon-cropped/
+- **maze has irreducible dewarp warp.** Maze is a manually polygon-cropped/
   dewarped photo: after the linear calibration, ~13px of vertical curvature
-  remains over the row span (a linear grid cannot remove it) — sample's residual
+  remains over the row span (a linear grid cannot remove it) — maze's residual
   RMS floors at ~3px vs grass's ~2.6. A higher-order (bilinear) warp model is
   possible but overfit-risky at n=13; deferred. grass, a clean maker image, has
   no such floor.
@@ -371,7 +371,7 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   ~11 s; the search scales ~linearly with threads). HF's cores are slower, so
   treat those as lower bounds for the Space. The app streams
   per-piece results, reports elapsed time and locks its controls while a
-  stream runs. (The piece_2 jitter wobble noted in Wave 2.5 is gone since the
+  stream runs. (The maze_piece_2 jitter wobble noted in Wave 2.5 is gone since the
   Wave-2.6 calibration: 20/20 at 2 px and 4 px, re-checked in Wave 4.)
 - The 6 MP cap has a measured floor: at ≤ 2 MP crowded-grid *detection*
   degrades (difficult grid 26 → 25 at 2 MP, → 0 at 1 MP). Very large
@@ -436,7 +436,7 @@ ground-up/no-backward-compat spirit, then fixes:
   half; `rotate_quadrant` unified to clockwise; `hsv_ranges` frozen to tuples.
 - **Gotchas for Wave 2** (the payoff of `--tabs-only` — see Open risks): the
   front-end that the whole Wave-2 search leans on does **not** yet work on real
-  photos (Z 3/45, R 11/45), with segmentation at fault on the sample set and
+  photos (Z 3/45, R 11/45), with segmentation at fault on the maze set and
   cornering at fault on the grass set. Wave 2 must start by fixing mask
   construction + corner robustness, then run the bake-off.
 - Housekeeping: `.python-version` pinned to 3.12 (uv otherwise grabs 3.14, which
@@ -491,13 +491,13 @@ so the now-live functional tests run the leading combo:
 - Config: `scale_window` default (0.92, 1.12) — pieces are die-cut up to ~10%
   larger than their printed cell (measured); `tilt_range_deg`/`tilt_step_deg`
   reinstated — tilt covers **print-to-cut rotation tolerance** (~±2°), which
-  contour deskew cannot observe by definition (measured on piece_3).
+  contour deskew cannot observe by definition (measured on maze_piece_3).
 
 *Discoveries (the struggles — read before re-litigating anything):*
 
 1. **The legacy "binary" was two imageries.** The pre-rebuild grass
    `matcher_overrides` carried `binarize_blur_ksz: null, match_blur_ksz: null,
-   resize_rethreshold: true` — grass ran crisp while sample ran blurred. Blurred
+   resize_rethreshold: true` — grass ran crisp while maze ran blurred. Blurred
    patterns are "mush" that correlates 0.66–0.78 with any bright template
    region (all grass singles mis-place). Crisp-B0 is the promoted single form;
    blur experiments (B0′) measurably regress grass.
@@ -506,7 +506,7 @@ so the now-live functional tests run the leading combo:
    frozen grass baselines partially encoded fallback-path outputs — which is
    why `baseline.csv` was **re-frozen** under the adopted combo at gate-green
    (the legacy CSV survives as `baseline_legacy.csv`, history only).
-3. piece_2/piece_3 (all-tab, self-similar maze print) were the hard pair across
+3. maze_piece_2/maze_piece_3 (all-tab, self-similar maze print) were the hard pair across
    every representation: fixed by fine-scale refinement + the soft grid prior.
    High-pass field, colour CCORR, 2× field, masked matchTemplate, and
    core-only masks were all measured and did NOT help — don't re-litigate
@@ -562,9 +562,9 @@ switch. Phases (one gate-green commit each):
   ALWAYS refined at full res in ±16 px-padded ROIs (all tilts × a ±3%/7-step
   scale ladder); no recovery branch. Constants harness-swept (verdicts in
   the `search.py` constants block: ±4% ladder span hands impostors fluke
-  scales — piece_5 flips; coarse tilt-0-only loses difficult-grid region 5;
+  scales — maze_piece_5 flips; coarse tilt-0-only loses difficult-grid region 5;
   0.5/6/16 is the fastest all-green). **71/73 held**, jitter 2/4 ratchet-
-  green (piece_2's flip point moved to 2 px — see Open risks), baseline
+  green (maze_piece_2's flip point moved to 2 px — see Open risks), baseline
   re-frozen (grass_piece_2 −.011 accepted: ladder anchoring, placement
   correct at margin .094). Singles **0.82 s mean** (was ~1.5 s), grids
   **4.1/5.0 s** (was 16/23 s); ~7×/20× vs the wave start.
@@ -578,15 +578,15 @@ switch. Phases (one gate-green commit each):
   measure on. Parity + cache-identity unit tests added; `--override
   backend=torch` singles run passes identically (19/20).
 - *Phase 4 — forensics (no code change; findings above in Open risks):*
-  probed piece_2's top-5 provenance, per-piece registration residuals on all
+  probed maze_piece_2's top-5 provenance, per-piece registration residuals on all
   correct singles, a signed template-shift sweep, and the difficult grid's
-  miss. Verdict: impostor-pack near-tie sitting on a real ~(+6,+2)px (sample)
+  miss. Verdict: impostor-pack near-tie sitting on a real ~(+6,+2)px (maze)
   / ~(−3.5,−2)px (grass) print-to-cut registration offset; calibration
   deferred (leakage/overfit risk with n=13 — see Open risks). Neither
   template has printed grid lines, so no intrinsic template-only fit exists.
 
 *Wave 2.5 discoveries:* (1) gray margins on grass are 2–3× binary's — the
-switch bought multipiece headroom AND confidence; (2) piece_2's miss is a
+switch bought multipiece headroom AND confidence; (2) maze_piece_2's miss is a
 clean-template-only near-tie (correct under jitter) — root-caused in phase 4
 as impostor pack × registration offset; (3) the harness `--json`/runtime
 instrumentation paid for itself immediately (the bit-identity proof and this
@@ -594,7 +594,7 @@ table came straight from it); (4) the registered grid ≠ the die-cut grid —
 a measurable, systematic offset exists per template, invisible to any
 template-only registration.
 
-**Wave 2.6 — die-cut grid calibration (DONE; 71→72, piece_2 resolved).** Took the
+**Wave 2.6 — die-cut grid calibration (DONE; 71→72, maze_piece_2 resolved).** Took the
 Wave-2.5 phase-4 offset finding off the shelf and did it properly, addressing the
 n=13 leakage risk head-on:
 
@@ -605,16 +605,17 @@ n=13 leakage risk head-on:
   the `seg_` idiom; per-template values in `templates.json`. Ground-truth labels
   untouched — calibration only remaps px→cell to physical reality.
 - *Independent signal (the anti-leakage move):* grass gained **4 corner pieces**
-  as anchors (structurally forced — two flat edges pin a corner; user-confirmed;
-  `eval/data/calibration_pieces.csv`). A fit on those 4 corners **halved held-out
+  as temporary calibration anchors (structurally forced — two flat edges pin a
+  corner; user-confirmed). A fit on those 4 corners **halved held-out
   residual RMS on all 58 gate pieces it never saw** (singles 5.79→2.77, many_pieces
   6.67→3.54, difficult 5.40→2.61) and matched the in-sample all-points fit — clean
-  generalization. Sample has no non-gate pieces, so LOO over its 13 singles
+  generalization. Maze has no non-gate pieces, so LOO over its 13 singles
   (held-out RMS 6.24→3.79); ~13px of residual dewarp curvature is its irreducible
-  floor. The `*_TLC` pieces were dropped (duplicates of grass_piece_1/2).
-- *Result:* gate **72** (singles 20/20 — piece_2 fixed at margin .0122; multipiece
-  25/25 + 27/28 unchanged), PASS at clean + 2px + 4px jitter (piece_2's old jitter
-  wobble gone), thin margins widened (piece_3 .0040→.0073, piece_5 .0041→.0196),
+  floor. The untested piece images, including the legacy `*_TLC` variants,
+  were dropped so the shipped fixture set is exactly the regression corpus.
+- *Result:* gate **72** (singles 20/20 — maze_piece_2 fixed at margin .0122; multipiece
+  25/25 + 27/28 unchanged), PASS at clean + 2px + 4px jitter (maze_piece_2's old jitter
+  wobble gone), thin margins widened (maze_piece_3 .0040→.0073, maze_piece_5 .0041→.0196),
   one benign anchor rewrite (grass_piece_6 −.011, placement solid at .117 margin).
   Baseline + record re-frozen. Diagnostics in `tmp/wave26_diag/` (never committed);
   difficult region 24 still misses (a right-edge correlation impostor, not a prior
@@ -623,7 +624,7 @@ n=13 leakage risk head-on:
   (~+4.5px; horizontal crop was already fine) — the user's "miscalibrated crop"
   hunch, confirmed; (2) corner pieces are the ideal calibration anchor on a
   featureless template — geometrically forced and maximal-leverage at the extremes,
-  where the offset bites hardest; (3) sample's manual dewarp leaves genuine
+  where the offset bites hardest; (3) maze's manual dewarp leaves genuine
   non-linear warp a linear grid can't touch, so its floor is real, not fit noise.
 
 **Wave 2.7 — hsv retirement (DONE; 72→71 deliberate, one committed segmenter).**
@@ -639,7 +640,7 @@ after measurement, accepted a one-piece regression to delete it:
   to a hard plateau at −1; `--tabs-only` stayed **45/45, identical to hsv**, so
   the residual loss is a matching near-tie, not mask damage.
 - *Post-Wave-2.6 interaction:* rebased onto the calibration and re-measured —
-  still exactly −1 (71 = 20 + 25 + 26; piece_2's fix unaffected). The pre-rebase
+  still exactly −1 (71 = 20 + 25 + 26; maze_piece_2's fix unaffected). The pre-rebase
   sweep's `open_iters` 2→1 "optimum" evaporated post-calibration (ties at 71;
   margin deltas at noise) — it had been compensating for the registration error
   Wave 2.6 fixed at the root — so the accepted morphology defaults (7/2/2) stand
@@ -662,10 +663,10 @@ bit-identical).** A one-pass correctness/duplication/inertia review of
 `74f7fc9..8577d09` produced 3 medium + 6 low findings; all nine fixed:
 
 - *Rotation-blind calibration (medium, latent):* `GridCalibration` values are
-  fit in the 0° post-crop frame, but sample_puzzle's registry
+  fit in the 0° post-crop frame, but maze_puzzle's registry
   `default_rotation` is 180 — preparing there applied the offsets unflipped
-  (~(5, 3)px grid error, the piece_2 class of bug re-imported; invisible today
-  only because every gate case that uses sample prepares at 0°, but it would
+  (~(5, 3)px grid error, the maze_piece_2 class of bug re-imported; invisible today
+  only because every gate case that uses maze prepares at 0°, but it would
   have bitten the Wave-3 app). Fixed at the root: `geometry.rotate_calibration`
   maps the calibration through the cardinal rotation inside `prepare_template`
   (exact 180° transform, invariance-tested; 90/270 with a fitted calibration
@@ -698,7 +699,7 @@ bit-identical).** A one-pass correctness/duplication/inertia review of
   binary masks" bullets fixed and the dropped vismatch/AI-matching section
   removed (its config keys now raise).
 - *Verified:* ruff clean; pytest 88 passed (10 new tests: calibration
-  rotation invariance + sample-value regression, vectorized-accessor parity,
+  rotation invariance + maze-value regression, vectorized-accessor parity,
   seg_mode value strictness, prep-key guard); full gate PASS at 71 with
   **bit-identical** singles scores/margins vs pre-fix — the fixes are
   behaviour-neutral on the gate by construction (rotation-0 transforms are
@@ -835,7 +836,7 @@ policy) and one harness-derived tune:
   was dropped). Selection rule fixed before looking: gate ≥ 71 + tabs 45/45;
   no flips, thinnest margin unchanged, affected singles keep margin ≥ .02; of
   those, the largest cap within 10% of the fastest. Sweep: 24–6 MP pass; 4/3
-  MP hold 71 but move piece_5 .0196 → .0195/.0194 (fails the rule as written —
+  MP hold 71 but move maze_piece_5 .0196 → .0195/.0194 (fails the rule as written —
   noise, deliberately not amended); 2 MP 70; 1 MP 45 (crowded-grid detection
   collapses). 37.5 MP solve: none 2.29 s/+3.0 GiB → 6 MP 0.48 s/+0.40 GiB
   (4 MP would save only 0.11 s more). 6 MP passes 2/4 px jitter; singles mean
@@ -877,7 +878,7 @@ policy) and one harness-derived tune:
 - *User-review follow-ups (gate 71, anchor green):* (1) **export labels**
   size to fit the cell (`viz._cell_label_height`: the two-line block, halo
   included, fills 80% of the binding cell side, from glyph widths measured on
-  the actual labels) — 3.2 → 5.1 mm on grass, 3.7 → 5.3 mm on sample; a test
+  the actual labels) — 3.2 → 5.1 mm on grass, 3.7 → 5.3 mm on maze; a test
   pins "fills ≥ 70%" (fails at the old size). (2) **HEIC uploads**
   (`pillow-heif`, core dep): `imaging.load_bgr` decodes HEIF by container
   signature; the app registers the Pillow opener (Gradio preprocesses every
@@ -908,7 +909,7 @@ single-model review then drove the last fail-closed and concurrency fixes:
   identity-keyed engine cannot silently go stale. Expanded arbitrary-angle
   rotation uses pixel-centre geometry + outward-rounded extents (negative
   angles included), and 180° grid calibration uses the discrete pixel map
-  `(x,y) -> (W-1-x,H-1-y)`; a live default-180 sample solve pins the result.
+  `(x,y) -> (W-1-x,H-1-y)`; a live default-180 maze solve pins the result.
   Multipiece foreground detection now dispatches through the selected
   segmenter too — explicit `rembg` selection no longer silently runs the
   classical detector.
@@ -941,7 +942,17 @@ single-model review then drove the last fail-closed and concurrency fixes:
   when the anchor is deliberately skipped. Missing/invalid baselines are
   accepted only for an explicit full `--freeze-baseline` bootstrap; negative
   jitter is rejected. Contract tests cover each path.
-- *Verified:* `ruff format` + `ruff check` clean; full pytest **194 passed, 1
+- *Post-review UX and fixture cleanup:* a populated Gradio Image now accepts a
+  replacement in one drop. A narrow client shim snapshots the native files
+  before Gradio 6.27 clears the preview and awaits a render tick (which lost
+  the transfer in affected browsers), then drives Gradio's normal clear/upload
+  path; a native Chromium file-drag test proves the preview and solve both
+  change. `sample_puzzle` is now the descriptive `maze_puzzle`, with singles
+  consistently named `maze_piece_N`; untested duplicate/legacy images and
+  their obsolete calibration manifest were removed. A deployment contract
+  keeps the shipped piece tree exactly equal to the single- and multipiece
+  regression corpora.
+- *Verified:* `ruff format` + `ruff check` clean; full pytest **196 passed, 1
   skipped** (including Playwright, relocatable-wheel and deployment tests);
   full harness **PASS 71** = 20/20 singles + 25/25 + 26/28 multipiece, tab
   floor and baseline anchor green (mean single 0.58 s; grids 4.7/5.2 s).

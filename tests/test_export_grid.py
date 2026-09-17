@@ -60,9 +60,9 @@ def test_png_with_dpi_inserts_valid_phys_chunk():
     assert decoded is not None and decoded.shape == (10, 12, 3)
 
 
-@pytest.mark.parametrize("template_id", ["grass_puzzle", "sample_puzzle"])
+@pytest.mark.parametrize("template_id", ["grass_puzzle", "maze_puzzle"])
 def test_export_draws_the_calibrated_lattice_at_print_size(template_id, tmp_path):
-    # Registry default rotations: grass 0°, sample 180° (rotation-mapped
+    # Registry default rotations: grass 0°, maze 180° (rotation-mapped
     # calibration). The sheet's grid lines must sit on the matcher's lattice
     # carried to print resolution — not on a uniform rows x cols split.
     spec = load_template_registry().get(template_id)
@@ -149,7 +149,7 @@ def test_cli_exports_with_alpha_and_rotation(tmp_path):
     out = tmp_path / "cli.png"
     main(
         [
-            "sample_puzzle",
+            "maze_puzzle",
             "--dpi",
             "20",
             "--alpha",

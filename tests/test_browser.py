@@ -81,6 +81,31 @@ def _upload(page: Page, path: Path) -> None:
     page.locator("#piece-input input[type=file]").set_input_files(str(path))
 
 
+def _drop_upload(page: Page, path: Path) -> None:
+    """Drop a file on Gradio's upload, including over an existing preview."""
+    target = page.locator('#piece-input [data-testid="image"]')
+    target.scroll_into_view_if_needed()
+    box = target.bounding_box()
+    assert box is not None
+    point = {"x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2}
+    drag_data = {"items": [], "files": [str(path)], "dragOperationsMask": 1}
+    session = page.context.new_cdp_session(page)
+    try:
+        page.mouse.move(point["x"], point["y"])
+        for event in ("dragEnter", "dragOver", "drop"):
+            session.send(
+                "Input.dispatchDragEvent",
+                {"type": event, **point, "data": drag_data},
+            )
+        # Keep the native drag alive through the app's async upload and prove
+        # the replacement preview is committed before returning.
+        expect(page.locator("#piece-input img")).to_have_attribute(
+            "src", re.compile(re.escape(path.name)), timeout=10_000
+        )
+    finally:
+        session.detach()
+
+
 def test_page_loads_with_template_and_ad(page: Page, app_url: str):
     _open(page, app_url)
     expect(page).to_have_title(re.compile("WCMBot"))
@@ -132,6 +157,35 @@ def test_single_piece_solve_cycle_and_diagnostics(page: Page, app_url: str):
 
     page.get_by_label("Show diagnostic panels").check()
     expect(page.locator("#diagnostics img")).to_have_count(4)
+
+
+def test_drop_replaces_existing_upload_and_solves_once(page: Page, app_url: str):
+    first = next(c for c in load_singles() if c.piece == "grass_piece_4.jpg")
+    replacement = next(c for c in load_singles() if c.piece == "grass_piece_5.jpg")
+    _open(page, app_url)
+    _open_settings(page)
+    page.get_by_label("Multipiece mode (batch)").uncheck()
+
+    _upload(page, PIECES / first.template_id / first.piece)
+    location = page.locator("#location")
+    expect(location).to_have_text(
+        re.compile(
+            rf"Row:\s*{first.row}\s+Col:\s*{first.col}\s+Rotation:\s*{first.rot}°"
+        ),
+        timeout=SOLVE_TIMEOUT_MS,
+    )
+    expect(page.locator("#piece-input input[type=file]")).to_have_count(1)
+
+    # One drop over the populated preview must replace and solve; no X click
+    # or second drop should be necessary.
+    _drop_upload(page, PIECES / replacement.template_id / replacement.piece)
+    expect(location).to_have_text(
+        re.compile(
+            rf"Row:\s*{replacement.row}\s+Col:\s*{replacement.col}"
+            rf"\s+Rotation:\s*{replacement.rot}°"
+        ),
+        timeout=SOLVE_TIMEOUT_MS,
+    )
 
 
 def test_heic_upload_previews_and_solves(

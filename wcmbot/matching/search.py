@@ -17,13 +17,13 @@ candidates, score = correlation + ``cfg.grid_weight`` × centre-proximity,
 snapped to the cell the piece core lands in. Wave-2 verdicts on the deleted
 alternatives (measured — do not re-litigate without new evidence):
 
-  - D1 ``cells`` (sample only cell-centred positions): 4/20 singles — the
+  - D1 ``cells`` (maze only cell-centred positions): 4/20 singles — the
     true peak sits a few px off the registered centre, so exact sampling
     misses it.
   - D2 ``cell_window`` (per-cell windowed argmax + residual penalty): 19/20
     singles and **fails both multipiece grids** (21/25, 23/28 vs minima 24);
     strictly worse than soft under 2/4 px registration jitter too.
-  - D4 ``none`` (pure argmax): 19/20 — piece_2/piece_3's self-similar maze
+  - D4 ``none`` (pure argmax): 19/20 — maze_piece_2/maze_piece_3's self-similar maze
     print ties without the grid prior.
 
 The piece *core centre* (mean of the normalizer's core corners) is the
@@ -63,10 +63,10 @@ from .representation import GrayCCoeffRepresentation
 #
 # Constants harness-swept (Wave 2.5 phase 5; legacy 0.4/3/24 px were starting
 # references only). Sweep verdicts, full gate + watch margins:
-#   - ladder (0.04, 7)/(0.04, 9): piece_5 flips to an impostor by ~.0015 —
+#   - ladder (0.04, 7)/(0.04, 9): maze_piece_5 flips to an impostor by ~.0015 —
 #     the ±4% span hands impostors fluke scales. (0.03, 7) recovers it at
 #     margin .0047 (> its pre-pyramid .0041) while still covering the coarse
-#     step midpoint (±2%); (0.025, 9) equals it but narrows piece_3
+#     step midpoint (±2%); (0.025, 9) equals it but narrows maze_piece_3
 #     .0040→.0030 and costs 2 more evals per (cand, tilt).
 #   - coarse tilts: tilt-0-only loses difficult-grid region 5 (true home
 #     (21,9) never makes the coarse top-K — real print-to-cut tilt matters
@@ -167,7 +167,7 @@ def _proximity_map(
     px<->cell primitives (the single home of that formula) — so the full map
     costs two 1-D passes + one outer ``hypot``. No interpolation anywhere:
     resampling a cone-shaped surface would err ~1e-3-scale in score, real
-    money against piece_3's ~0.011 margin."""
+    money against maze_piece_3's ~0.011 margin."""
     ox, oy = float(core_off[0]), float(core_off[1])
     rh, rw = res_shape
     xs = np.arange(rw, dtype=np.float64) + ox
@@ -423,7 +423,7 @@ def _score_soft(
     (Until Wave 2.5 the k peaks were selected by raw correlation and the
     prior added only to those k: a position within ``grid_weight`` of the
     raw peak but outside its top-k could never win, a live approximation at
-    piece_3/piece_2 margin scale.)"""
+    maze_piece_3/maze_piece_2 margin scale.)"""
     shifted = (core_off[0] + offset[0], core_off[1] + offset[1])
     combined = res.astype(np.float64) + cfg.grid_weight * _proximity_map(
         shifted, res.shape, grid

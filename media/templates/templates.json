@@ -2,9 +2,9 @@
   "default_template": "grass_puzzle",
   "templates": [
     {
-      "id": "sample_puzzle",
-      "label": "Sample Puzzle",
-      "template_path": "media/templates/sample_puzzle.png",
+      "id": "maze_puzzle",
+      "label": "Maze Puzzle",
+      "template_path": "media/templates/maze_puzzle.png",
       "rows": 28,
       "cols": 36,
       "crop_x": 0,
@@ -12,7 +12,7 @@
       "default_rotation": 180,
       "export_width_cm": 66,
       "piece_dirs": [
-        "media/pieces/sample_puzzle"
+        "media/pieces/maze_puzzle"
       ],
       "matcher_overrides": {
         "grid_cal_offset_x": 9.25,

@@ -11,7 +11,7 @@ occupies in a known puzzle **template** image. It is a *match-piece-to-template 
 **not** an edge-to-edge puzzle assembler.
 
 - Grid is **36 cols × 28 rows** (per-template in the registry).
-- Two registered puzzles: `sample_puzzle` and `grass_puzzle` (see
+- Two registered puzzles: `maze_puzzle` and `grass_puzzle` (see
   `media/templates/templates.json`). Pieces live under `media/pieces/<template_id>/`.
 - Deployment targets: **HuggingFace Spaces (CPU)** must work; **local GPU** optional.
 
@@ -68,7 +68,7 @@ overall matches outrank subsets):
   (history only — anchors nothing).
 
 Priority: **overall matches first, speed reasonable** (reported every run, not gated).
-Thinnest margins (post-Wave-2.7): piece_3 ~.0073, piece_2 ~.0122 (gray CCOEFF scale) — watch them.
+Thinnest margins (post-Wave-2.7): maze_piece_3 ~.0073, maze_piece_2 ~.0122 (gray CCOEFF scale) — watch them.
 Segmentation is `bg_distance` everywhere (border-band background model, zero per-template
 tuning); the grass hsv override and its hardcoded ranges are gone (Wave 2.7).
 
@@ -164,7 +164,7 @@ python -m eval.harness --freeze-baseline   # re-anchor after an accepted change
 uv run python -m wcmbot.app.main     # add --accessible (LAN) / --gpu (torch seam)
 
 # Export a template grid
-python -m wcmbot.cli.export_grid sample_puzzle --dpi 150 --alpha 0.5
+python -m wcmbot.cli.export_grid maze_puzzle --dpi 150 --alpha 0.5
 ```
 
 ## Conventions

@@ -127,7 +127,7 @@ def rotate_calibration(
 ) -> GridCalibration:
     """Map a calibration fit in the template's 0° (post-crop) frame into the
     frame after a **clockwise** cardinal rotation of that image (the registry
-    calibrations are all fit at 0°: sample over its rotation-0 singles, grass
+    calibrations are all fit at 0°: maze over its rotation-0 singles, grass
     over its rotation-0 corner anchors).
 
     Calibration offsets locate a centre lattice in pixel coordinates. A 180°
