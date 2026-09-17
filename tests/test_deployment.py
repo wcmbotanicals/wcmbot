@@ -25,6 +25,8 @@ import tomllib
 import zipfile
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 OPTIONAL_MODULES = ("torch", "rembg", "onnxruntime")
 RUNTIME_DEPS = ("numpy", "cv2", "gradio")
@@ -117,6 +119,9 @@ def test_hf_sync_stores_binary_media_through_xet():
 
 
 def test_wheel_contains_runtime_media(tmp_path):
+    # Building needs the build backend, which the Space install (core deps
+    # only — CI's core-deps job) does not have; the dev job runs this.
+    pytest.importorskip("setuptools", reason="wheel builds need setuptools")
     result = subprocess.run(
         [
             sys.executable,
