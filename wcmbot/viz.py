@@ -1,9 +1,7 @@
 """Visualization primitives + view assembly (NumPy/OpenCV only, UI-agnostic).
 
-**Wave-1 (agent C) + Wave-3 (app views).** The multipiece-overview geometry is
-ported from ``old/wcmbot/viz.py`` — *reuse the math, retype the code* — adapted
-to the typed :class:`~wcmbot.payload.Match` /
-:class:`~wcmbot.payload.MultipieceRegion`.
+Everything here draws from the typed :class:`~wcmbot.payload.Match` /
+:class:`~wcmbot.payload.MultipieceRegion` contracts.
 
 :func:`draw_grid_on_template` is the ONE grid-drawing owner (app overlay and
 print export): it draws the matcher's calibrated
@@ -11,12 +9,11 @@ print export): it draws the matcher's calibrated
 the image — sized in cell-pitch units so it renders identically at template
 and at print resolution.
 
-Placement rendering is **outline-only** (user directive, Wave 2.6): a match is
+Placement rendering is **outline-only** (a deliberate design choice): a match is
 confirmed by showing the piece *rotated to its matched orientation* beside a
 *tight zoom of the matched region with the piece contour drawn on it* — never by
 alpha-compositing the piece as a shaded interior over the template (on
 featureless templates the shading just obscures the texture being matched).
-The legacy ``overlay_piece_on_template`` died with that directive.
 
 The payload-level assemblers live here too: :func:`render_primary_views`
 (everything for one match), and the finer-grained
@@ -44,9 +41,9 @@ from .payload import Match, MatchPayload, MultipieceRegion
 # --- presentation constants (named, single-sourced; not MatcherConfig) ------ #
 # Every overlay's text goes through :func:`draw_text` on OpenCV 5's TrueType
 # renderer (pixel sizes, real weights, Unicode — the app headers' "—"/"°"). The
-# legacy Hershey ``putText`` overload is deliberately unused: OpenCV 5 ignores
-# its stroke ``thickness``, which silently erased the halo/outline passes the
-# overlays were built on (Wave 4, the latest-stack upgrade).
+# Hershey ``putText`` overload is deliberately unused: OpenCV 5 ignores its
+# stroke ``thickness``, which silently erased the halo/outline passes the
+# overlays were built on.
 TEXT_FONT = cv2.FontFace("sans")
 # Semibold: regular (400) strokes read thin over the busy grass texture at
 # label sizes; bold (800) closes up the digit counters.

@@ -248,7 +248,7 @@ def test_proximity_map_matches_scalar_reference():
 def test_score_soft_ranks_by_combined_map():
     """A position within grid_weight of the raw peak but OUTSIDE the raw
     top-k must still win when the prior favours it — the top-k is taken on
-    the full combined map, not on raw correlation (the Wave 2.5 fix)."""
+    the full combined map, not on raw correlation."""
     cfg = build_matcher_config({"cols": 8, "rows": 6, "grid_weight": 0.06})
     grid = register_grid((60, 80), cfg)  # 10x10 px cells
     res = np.zeros((51, 71), np.float32)

@@ -8,10 +8,10 @@ that bundle. This kills the per-piece template reload/recrop/rerotate the
 multipiece loop used to pay (once per region) and removes template-path/rotation
 threading from the matching API.
 
-**Preserved-API params deleted (inertia review + spirit review).** The legacy
-per-call knobs (``tabs_x``/``tabs_y``, ``infer_tabs``, ``auto_align``) are gone —
-tabs + deskew are intrinsic to ``normalize``, which always runs (search needs its
-deskew + ``core_side_px``), so there is no "inference off" state at all.
+**No per-call tab/deskew knobs.** There are no ``tabs_x``/``tabs_y``,
+``infer_tabs`` or ``auto_align`` parameters — tabs + deskew are intrinsic to
+``normalize``, which always runs (search needs its deskew + ``core_side_px``),
+so there is no "inference off" state at all.
 ``template_rotation`` is resolved **once** at ``prepare_template`` (the boundary),
 not threaded per match: singles prepare at rotation 0, multipiece at the
 template's registry ``default_rotation``, so the same ``MatcherConfig`` serves both.

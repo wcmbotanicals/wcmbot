@@ -1,4 +1,4 @@
-"""Unit tests for segmentation.py (Wave-1 module A) on synthetic fixtures."""
+"""Unit tests for segmentation.py on synthetic fixtures."""
 
 from __future__ import annotations
 

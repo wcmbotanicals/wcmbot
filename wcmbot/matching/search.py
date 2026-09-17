@@ -6,24 +6,24 @@ every (rotation × tilt-policy × scale) combo against a downscaled field to
 localize candidates, then exactly the top-K spatially-distinct (rot,
 location) candidates are ALWAYS refined at full resolution inside padded
 ROIs — all tilts × a fine scale ladder. There is **no recovery pass** and no
-score-conditioned branch (no-fallbacks directive): the legacy "coarse found
-nothing → full-res sweep" fallback is deliberately not replicated. The tilt
+score-conditioned branch (no-fallbacks principle): no "coarse found nothing →
+full-res sweep" recovery exists. The tilt
 refine is not a hedge — it covers *print-to-cut* rotation tolerance (the
 printed image sits rotated up to ~2° relative to the die-cut outline on real
 pieces), which contour-based deskew cannot observe by definition.
 
-Grid scoring is the **soft prior** (bake-off axis D winner): full-map
+Grid scoring is the **soft prior** (the measured winner): full-map
 candidates, score = correlation + ``cfg.grid_weight`` × centre-proximity,
-snapped to the cell the piece core lands in. Wave-2 verdicts on the deleted
+snapped to the cell the piece core lands in. Verdicts on the deleted
 alternatives (measured — do not re-litigate without new evidence):
 
-  - D1 ``cells`` (sample only cell-centred positions): 4/20 singles — the
+  - ``cells`` (sample only cell-centred positions): 4/20 singles — the
     true peak sits a few px off the registered centre, so exact sampling
     misses it.
-  - D2 ``cell_window`` (per-cell windowed argmax + residual penalty): 19/20
+  - ``cell_window`` (per-cell windowed argmax + residual penalty): 19/20
     singles and **fails both multipiece grids** (21/25, 23/28 vs minima 24);
     strictly worse than soft under 2/4 px registration jitter too.
-  - D4 ``none`` (pure argmax): 19/20 — maze_piece_2/maze_piece_3's self-similar maze
+  - ``none`` (pure argmax): 19/20 — maze_piece_2/maze_piece_3's self-similar maze
     print ties without the grid prior.
 
 The piece *core centre* (mean of the normalizer's core corners) is the
@@ -50,18 +50,17 @@ from ..payload import Match, PreparedTemplate
 from .backend import CorrelationBackend
 from .representation import GrayCCoeffRepresentation
 
-# --- search internals (axis C is not a config axis; these are not knobs) --- #
-# Two-level pyramid, UNCONDITIONAL (no recovery branch — the legacy
-# "coarse found nothing -> full-res sweep" fallback is deliberately not
-# replicated): every piece always runs the coarse localization over the
-# whole downscaled field, then always refines exactly the top-K spatially
-# distinct candidates in full-res ROIs. Coarse-to-fine in scale rides along:
-# the correlation is sensitive to ~1% scale error (stripe phase drifts at
-# the pattern edge), so the coarse pass walks cfg.scale_window in
-# _SCALE_STEPS and each refined candidate re-runs a _FINE_STEPS ladder
-# within ±_FINE_SPAN of its coarse scale.
+# --- search internals (not config; these are not knobs) --- #
+# Two-level pyramid, UNCONDITIONAL (no recovery branch — no "coarse found
+# nothing -> full-res sweep" fallback): every piece always runs the coarse
+# localization over the whole downscaled field, then always refines exactly
+# the top-K spatially distinct candidates in full-res ROIs. Coarse-to-fine in
+# scale rides along: the correlation is sensitive to ~1% scale error (stripe
+# phase drifts at the pattern edge), so the coarse pass walks
+# cfg.scale_window in _SCALE_STEPS and each refined candidate re-runs a
+# _FINE_STEPS ladder within ±_FINE_SPAN of its coarse scale.
 #
-# Constants harness-swept (Wave 2.5 phase 5; legacy 0.4/3/24 px were starting
+# Constants harness-swept (the previous app's 0.4/3/24 px were starting
 # references only). Sweep verdicts, full gate + watch margins:
 #   - ladder (0.04, 7)/(0.04, 9): maze_piece_5 flips to an impostor by ~.0015 —
 #     the ±4% span hands impostors fluke scales. (0.03, 7) recovers it at
@@ -375,7 +374,7 @@ class ClassicalEngine:
 
 
 # --------------------------------------------------------------------------- #
-# grid scoring (soft cell-centre prior — the bake-off axis D winner)
+# grid scoring (soft cell-centre prior — the measured winner)
 # --------------------------------------------------------------------------- #
 def _make_match(
     score: float,
@@ -420,8 +419,8 @@ def _score_soft(
     approximation from windowing.
 
     The top-k is taken on the combined map — the declared scoring semantics.
-    (Until Wave 2.5 the k peaks were selected by raw correlation and the
-    prior added only to those k: a position within ``grid_weight`` of the
+    (Selecting the k peaks by raw correlation and adding the prior only to
+    those k was measurably wrong: a position within ``grid_weight`` of the
     raw peak but outside its top-k could never win, a live approximation at
     maze_piece_3/maze_piece_2 margin scale.)"""
     shifted = (core_off[0] + offset[0], core_off[1] + offset[1])

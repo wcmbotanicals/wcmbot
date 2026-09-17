@@ -1,24 +1,19 @@
-"""Slimmed matcher configuration.
+"""Matcher configuration: one typed, frozen config and one override channel.
 
-This drops the legacy soup (``coarse_*``, ``resize_rethreshold``,
-``template_cluster*``, ``mask_shape_refine``, all ``ai_*`` / ``low_score_*``,
-``preserve_edges_coarse``, env-var plumbing). Coarse-to-fine is an internal
-search detail, not config.
+Coarse-to-fine search levels are an internal search detail, not config, and
+there is no environment-variable tuning.
 
-The Wave-2 bake-off is **resolved**: the harness measured the axes and ONE
-combo ships (losing code deleted, per the no-fallbacks directive) —
-**turning-angle normalizer × gray_ccoeff representation × soft grid prior ×
-external-contour multipiece separation** (representation re-adopted in Wave
-2.5 under the aggregate-first gate — see ``matching/representation.py``). The
-former ``normalizer`` / ``representation`` / ``grid_scoring`` config axes are
-gone with their losers;
-``backend`` remains (a deployment choice — OpenCV is the CPU reference, Torch
-the optional GPU accelerator with parity-checked rankings), as does ``engine``
-(the future-AI seam).
+ONE method ships per stage (the harness measured the alternatives and their
+code is deleted, per the no-fallbacks principle) — **turning-angle
+normalizer × gray_ccoeff representation × soft grid prior × external-contour
+multipiece separation** (see ``docs/architecture.md`` for the verdicts), so
+the config has no method-selection axes. ``backend`` remains (a deployment
+choice — OpenCV is the CPU reference, Torch the optional GPU seam with
+parity-checked rankings), as does ``engine`` (the future-AI seam).
 
-No grandfathered constants ship: every default here was re-derived or
-harness-chosen in Wave 2 (``scale_window``, ``tilt_*``, ``grid_weight``…).
-Nothing is sacred except the ground-truth positions.
+Every default here is measured or harness-chosen (``scale_window``,
+``tilt_*``, ``grid_weight``…), with the evidence next to it. Nothing is sacred
+except the ground-truth positions.
 
 ``crop_x``/``crop_y`` are a **symmetric template-border crop** (px per side): the
 grass template carries a thin non-puzzle frame, so ``imaging.crop_border`` strips
@@ -26,7 +21,7 @@ it **once at template load** (in ``pipeline``), before the correlation field, th
 stored RGB, and grid registration are built. The crop is baked into the cropped
 template that flows downstream — it does **not** thread through the pipeline as a
 parameter, and ``geometry`` registers the grid on the already-cropped image
-(origin 0). Faithful to the legacy preprocessing; ``maze_puzzle`` uses ``0/0``.
+(origin 0). ``maze_puzzle`` uses ``0/0``.
 """
 
 from __future__ import annotations
@@ -43,15 +38,15 @@ ROWS = 28
 # Closed enums — documented for the parallel agents, checked by type-checkers.
 # NOTE: there is deliberately no "auto" seg mode — it would imply an intrinsic
 # mode selector that does not exist (and a real one would have to clear the
-# validated-selector bar of the no-fallbacks directive).
+# validated-selector bar of the no-fallbacks principle).
 # "bg_distance" is the SOLE committed classical mode: it models the background
 # from the border band (quadratic Lab trend surface + Mahalanobis distance), so
-# it needs zero per-template tuning. It replaced the Wave-1 Otsu-on-gray
-# "threshold" mode (real piece photos — blue piece on beige table — are
-# colour-separable but not luminance-separable) and, in Wave 2.7, retired the
-# per-template "hsv" mode: forcing bg_distance on grass cost one near-tie
+# it needs zero per-template tuning. It beat an Otsu-on-gray "threshold" mode
+# (real piece photos — blue piece on beige table — are colour-separable but
+# not luminance-separable) and replaced a per-template "hsv" mode: forcing
+# bg_distance on grass cost one near-tie
 # multipiece piece (tabs still 45/45 — clean geometry, a matching tie, not a bad
-# mask), a measured, user-accepted trade (72 -> 71) for a single general
+# mask), a measured, deliberately accepted trade (72 -> 71) for a single general
 # segmenter with no hardcoded HSV ranges. "rembg" is the optional U^2-Net path
 # (heavy; not a speed path).
 SegMode = Literal["bg_distance", "rembg"]
@@ -64,11 +59,12 @@ class SegmentationConfig:
     """Inputs to the segmenter (``segmentation.py``)."""
 
     mode: SegMode = "bg_distance"
-    # Morphology cleanup applied to the raw mask. Harness-checked at the Wave-2.7
-    # hsv retirement: pre-calibration, ``open_iters`` 2 -> 1 recovered two
-    # multipiece pieces, but that gain was compensating for the grid-registration
-    # error Wave 2.6 fixed at the root — post-calibration the sweep ties (71
-    # either way, margin deltas at noise level), so the accepted defaults stand.
+    # Morphology cleanup applied to the raw mask. Harness-checked when the hsv
+    # mode was retired: without grid calibration, ``open_iters`` 2 -> 1
+    # recovered two multipiece pieces, but that gain was compensating for the
+    # grid-registration error the calibration fixes at the root — calibrated,
+    # the sweep ties (71 either way, margin deltas at noise level), so these
+    # defaults stand.
     kernel_size: int = 7
     open_iters: int = 2
     close_iters: int = 2
@@ -94,7 +90,7 @@ class SegmentationConfig:
 @dataclass(frozen=True, slots=True)
 class GridCalibration:
     """Per-template correction aligning the *registered* grid to the physical
-    *die-cut* grid (Wave 2.6).
+    *die-cut* grid.
 
     ``offset_*`` shift the grid origin (px); ``pitch_*`` scale the cell size
     (multiplicative; 1.0 = the naive extent/count). Values are defined in the
@@ -109,7 +105,7 @@ class GridCalibration:
     their cells: grass on its 4 corner pieces (leakage-free, generalises to 58
     held-out interior pieces), maze on its 13 gate singles (LOO-validated; a
     residual ~13px dewarp curvature is irreducible under a linear grid). See
-    ``reimplementation_plan.md`` Wave 2.6.
+    ``docs/architecture.md``.
     """
 
     offset_x: float = 0.0
@@ -134,12 +130,12 @@ class MatcherConfig:
     # template load — geometry registers on the already-cropped image, never sees it.
     crop_x: int = 0
     crop_y: int = 0
-    # per-template die-cut grid calibration (Wave 2.6); identity = pre-calibration
-    # behaviour. Consumed by geometry.register_grid. Set via flat ``grid_cal_`` keys.
+    # per-template die-cut grid calibration; identity = the naive extent/count
+    # grid. Consumed by geometry.register_grid. Set via flat ``grid_cal_`` keys.
     calibration: GridCalibration = field(default_factory=GridCalibration)
     # --- search (tight, deterministic; front-end supplies scale/deskew/tabs) ---
     # Refine window around the front-end's corner-derived scale. Asymmetric by
-    # measurement (Wave 2): a physical piece is die-cut slightly *larger* than
+    # measurement: a physical piece is die-cut slightly *larger* than
     # its printed cell (cut tolerance) — measured optima sit at 1.00-1.12 of
     # the corner-derived estimate, never far below 0.95.
     scale_window: tuple[float, float] = (0.92, 1.12)
@@ -161,7 +157,7 @@ class MatcherConfig:
     # Working-resolution cap on input photos, in pixels (None = full
     # resolution): a larger photo is INTER_AREA-downscaled before segmentation
     # (pipeline.piece_front_end; multipiece detection maps its regions back to
-    # the full-res frame). Harness-derived (Wave 4, latest stack) for the HF
+    # the full-res frame). Harness-derived (OpenCV 5 stack) for the HF
     # CPU target — full-res bg_distance on a 37.5 MP phone photo cost 2.3 s +
     # 3.0 GiB peak per solve. Swept {none, 24, 12, 8, 6, 4, 3, 2, 1} MP: <=2 MP
     # breaks detection on the crowded grid (total 70, then 45); 3-12 MP hold 71
@@ -294,7 +290,7 @@ def build_matcher_config(
     Segmentation fields are passed flat with a ``seg_`` prefix, e.g.
     ``{"seg_mode": "rembg"}`` or ``{"seg_open_iters": 1}`` — that is the *only*
     channel for segmentation overrides (no dict / ``SegmentationConfig`` dual
-    path). Unknown keys raise — there is no silent env-var or legacy-key
+    path). Unknown keys raise — there is no silent env-var or removed-key
     tolerance — and so do unknown ``seg_mode`` *values*: ``Literal`` is
     static-only, and a retired mode (``"hsv"``) silently degrading to
     bg_distance would be a hidden fallback.

@@ -5,7 +5,8 @@
 A Gradio web application + CV pipeline that identifies where a photographed
 jigsaw piece sits in a known puzzle template: grid cell `(row, col)` and
 rotation. One committed classical method per stage — no runtime fallbacks.
-Full architecture and measurement history live in `reimplementation_plan.md`.
+Architecture and the measured design decisions live in
+[`docs/architecture.md`](docs/architecture.md).
 
 ## Core features
 
@@ -60,7 +61,7 @@ Full architecture and measurement history live in `reimplementation_plan.md`.
 - **Diagnostic panels** (single-piece mode): piece crop, mask, and the
   correlation imagery for both piece and template
 - **Joke ad banners**: Muspan, Schnakenberg kinetics, and Julia-compensation
-  spots served randomly per session (a faithfully ported key feature)
+  spots served randomly per session (a key feature)
 
 ### 3. Template grid export
 
@@ -85,7 +86,7 @@ a print-ready PNG to lay pieces on:
 Ground truth (73 labelled cases: 20 singles + two multipiece grids) is frozen
 under `eval/` and enforced by `python -m eval.harness` + `pytest`. The gate is
 an aggregate ratchet with per-grid floors and a per-piece score anchor — see
-`reimplementation_plan.md` for the exact semantics and history.
+[`docs/architecture.md`](docs/architecture.md) for the exact semantics.
 
 ## Configuration
 

@@ -1,6 +1,5 @@
-"""Unit tests for the implemented Wave-0 contracts (config / templates / imaging
-/ payload). These must stay green throughout the rebuild — they pin the
-interfaces the parallel waves build against."""
+"""Unit tests for the core contracts (config / templates / imaging / payload):
+they pin the interfaces the pipeline, app, harness and CLI build against."""
 
 from __future__ import annotations
 
@@ -42,7 +41,7 @@ def test_default_config_grid():
     assert (cfg.cols, cfg.rows) == (COLS, ROWS)
     assert isinstance(cfg.segmentation, SegmentationConfig)
     assert cfg.segmentation.mode == "bg_distance"
-    # calibration is identity by default -> pre-Wave-2.6 registration behaviour.
+    # calibration is identity by default -> the naive extent/count grid.
     assert isinstance(cfg.calibration, GridCalibration)
     assert (cfg.calibration.offset_x, cfg.calibration.offset_y) == (0.0, 0.0)
     assert (cfg.calibration.pitch_x, cfg.calibration.pitch_y) == (1.0, 1.0)
@@ -61,7 +60,7 @@ def test_config_seg_flat_routing():
 
 
 def test_config_cal_flat_routing():
-    # Wave 2.6: die-cut grid calibration routes through flat grid_cal_ keys,
+    # die-cut grid calibration routes through flat grid_cal_ keys,
     # mirroring the seg_ idiom; JSON ints/floats are coerced to float.
     cfg = build_matcher_config(
         {"grid_cal_offset_x": -0.26, "grid_cal_offset_y": 4, "grid_cal_pitch_x": 0.99}
@@ -74,7 +73,7 @@ def test_config_cal_flat_routing():
 
 def test_config_unknown_key_raises():
     with pytest.raises(ValueError, match="Unknown matcher override"):
-        build_matcher_config({"coarse_factor": 0.5})  # dropped legacy key
+        build_matcher_config({"coarse_factor": 0.5})  # a removed key
 
 
 def test_config_unknown_seg_key_raises():
@@ -85,7 +84,7 @@ def test_config_unknown_seg_key_raises():
 def test_config_unknown_seg_mode_value_raises():
     # Values are validated, not just key names: the Literal is static-only,
     # and a retired mode silently running bg_distance would be a hidden
-    # fallback (hsv retired in Wave 2.7).
+    # fallback (hsv is a retired mode).
     with pytest.raises(ValueError, match="Unknown seg_mode"):
         build_matcher_config({"seg_mode": "hsv"})
     with pytest.raises(ValueError, match="Unknown seg_mode"):
@@ -157,7 +156,7 @@ def test_config_canonicalizes_all_numeric_values_for_hash_safety():
 
 # --- templates ------------------------------------------------------------- #
 def test_registry_unknown_id_raises():
-    # No silent default-template substitution (no-fallbacks directive).
+    # No silent default-template substitution (no-fallbacks principle).
     with pytest.raises(KeyError, match="Unknown template id"):
         load_template_registry().get("nope")
 
@@ -199,7 +198,7 @@ def test_config_for_spec_merges_grid_crop_and_overrides():
     # grass carries no seg override any more (hsv retired) — it uses the default
     # bg_distance, the single general segmenter...
     assert cfg.segmentation.mode == "bg_distance"
-    # ...and carries the Wave 2.6 die-cut calibration (grid should start lower).
+    # ...and carries its die-cut calibration (grid should start lower).
     assert cfg.calibration.offset_y == pytest.approx(4.47)
     assert cfg.calibration.pitch_y == pytest.approx(0.991)
 

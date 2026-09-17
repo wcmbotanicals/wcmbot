@@ -68,7 +68,7 @@ jobs:
           uv run ruff check .
 
       # Step 6: Install Playwright's Chromium (+ its system libraries) for the
-      # browser smoke (tests/test_browser.py)
+      # browser tests (tests/test_browser.py)
       - name: Install Playwright browsers
         run: |
           uv run playwright install --with-deps chromium
@@ -95,7 +95,7 @@ jobs:
     # requirements.txt with gradio pinned to the README's sdk_version (the
     # Space's gradio SDK installs exactly that), no extras. The non-browser
     # suite must pass here — including the absent-torch/rembg tests that the
-    # dev job has to skip. The browser smoke needs playwright (dev-only).
+    # dev job has to skip. The browser tests need playwright (dev-only).
     runs-on: ubuntu-latest
     permissions:
       contents: read

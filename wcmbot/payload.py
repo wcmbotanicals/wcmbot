@@ -1,9 +1,9 @@
 """Typed result payloads for the matching pipeline.
 
-These dataclasses are a **fixed Wave-0 contract**: later waves (and the app's
-typed state) build against them, so field names/semantics here should not drift
-without a coordinated update. They replace the legacy ``list[dict]`` matches and
-the 127-element callback tuples.
+These dataclasses are the pipeline's contract: the app's typed state, viz,
+the harness and the tests all build against them, so field names/semantics
+here should not drift without a coordinated update (typed dataclasses, never
+dict soup or wide tuples).
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ class MatchPayload:
     """Everything the UI/diagnostics need to render a solve.
 
     ``*_field`` are the engine's correlation imagery (the committed gray_ccoeff
-    representation), replacing the legacy ``template_bin``/``piece_bin``. Viz
+    representation). Viz
     treats them as opaque. ``matches`` is ranked best-first.
 
     ``tabs_x``/``tabs_y`` are always present: the deterministic ``normalize``
@@ -105,7 +105,7 @@ class MultipieceRegion:
 class PreparedTemplate:
     """A template prepared **once** for matching: border-cropped + cardinally
     rotated RGB plus its grid registration. Representation-independent — the
-    correlation field is built by the engine from ``rgb``, so a bake-off over
+    correlation field is built by the engine from ``rgb``, so an experiment over
     representations reuses one prepared template. Produced by
     ``pipeline.prepare_template``; consumed by ``find_piece`` / the engine /
     ``iter_multipiece_payloads``.

@@ -74,8 +74,7 @@ def template_view(
     (numbered in batch mode), then the optional grid overlay — the prepared
     template's own calibrated lattice, i.e. the cells the matcher reports
     (row, col) in. Outlines are drawn *before* the grid margin expansion, which
-    translates content uniformly — no coordinate bookkeeping (the legacy app
-    hand-adjusted every tl/br/center by the margin)."""
+    translates content uniformly — no coordinate bookkeeping."""
     canvas = template.rgb.copy()
     if session is not None:
         label_pieces = session.multipiece or len(session.pieces) > 1
@@ -197,8 +196,7 @@ def piece_confirmation_markdown(piece: PieceSolve) -> str:
 
 def diagnostics_views(session: SolveSession | None) -> dict[str, np.ndarray | None]:
     """Mask/field diagnostic panels (:data:`~wcmbot.viz.DIAGNOSTIC_KEYS`) for
-    the single-piece mode — batch mode shows the overview + pairs instead, as
-    in the legacy app."""
+    the single-piece mode — batch mode shows the overview + pairs instead."""
     if session is None or session.multipiece or not session.pieces:
         return dict.fromkeys(DIAGNOSTIC_KEYS)
     piece = session.pieces[0]

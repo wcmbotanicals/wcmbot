@@ -54,7 +54,8 @@ engine is a reserved future seam, not shipped):
    review in the UI.
 
 Correctness is pinned by a frozen ground-truth gate (73 labelled cases) run via
-`python -m eval.harness` — see `reimplementation_plan.md` for the full history.
+`python -m eval.harness`. The design, gate semantics and the measurements behind
+each choice are documented in [`docs/architecture.md`](docs/architecture.md).
 
 ## Installation
 
@@ -75,7 +76,7 @@ uv sync --extra dev
 # Or with pip
 pip install -e ".[dev]"
 
-# For the browser smoke (tests/test_browser.py)
+# For the browser tests (tests/test_browser.py)
 playwright install chromium
 ```
 
@@ -170,8 +171,8 @@ candidates counts as activity).
 ## Testing
 
 ```bash
-pytest -v                      # everything: units, the live gate, the browser smoke
-pytest -m "not browser"        # skip the Playwright smoke (needs `playwright install chromium`)
+pytest -v                      # everything: units, the live gate, the browser tests
+pytest -m "not browser"        # skip the Playwright tests (they need `playwright install chromium`)
 python -m eval.harness         # the frozen ground-truth gate (slow; real images)
 ruff format && ruff check      # formatting + lint
 ```
@@ -181,6 +182,7 @@ ruff format && ruff check      # formatting + lint
 ```
 wcmbot/
 ├── app.py                     # HuggingFace Spaces entry shim
+├── docs/                      # Architecture/design notes + rebuild post-mortem
 ├── media/
 │   ├── templates/             # Template images + registry (templates.json)
 │   └── pieces/                # Regression-corpus piece photos
@@ -205,7 +207,10 @@ wcmbot/
 - **NumPy** — array work
 - **Gradio** — web interface
 - **pytest / Playwright** — testing
-- Legacy code is preserved under `old/` for reference only.
+
+The original (pre-rebuild) implementation lives on the `legacy` branch; see
+[`docs/rebuild-postmortem.md`](docs/rebuild-postmortem.md) for how and why it
+was rebuilt.
 
 ## Contributing
 
@@ -214,8 +219,12 @@ Contributions are welcome! Please:
 1. Fork the repository
 2. Create a feature branch
 3. Add tests for new functionality
-4. Ensure all tests pass (including `python -m eval.harness`)
+4. Ensure `ruff format`, `ruff check` and `pytest` pass — the ground-truth gate
+   (`python -m eval.harness`) must not regress
 5. Submit a pull request
+
+Development expectations (for humans and AI agents alike) are in `AGENTS.md`;
+read `docs/architecture.md` before changing the matching pipeline.
 
 ## License
 
@@ -237,8 +246,8 @@ not their assembly cores.
 
 - **[Zolver](https://github.com/Kawaboongawa/Zolver)** (MIT License) — the
   turning-angle (curvature) corner signature in
-  `Img/filters.py::my_find_corner_signature`. Method Z reimplements this approach
-  from the algorithm; no Zolver source is copied or vendored. Zolver is credited
+  `Img/filters.py::my_find_corner_signature`. `wcmbot/normalize.py` reimplements
+  this approach from the algorithm; no Zolver source is copied or vendored. Zolver is credited
   (MIT, © its authors) in the header of `wcmbot/normalize.py`, and MIT is
   compatible with this project's GPL-3.0 license.
 - **[ralbertazzi/jigsaw-puzzle-solver](https://github.com/ralbertazzi/jigsaw-puzzle-solver)**

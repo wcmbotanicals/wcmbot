@@ -1,4 +1,4 @@
-"""Unit tests for geometry.py (Wave-1 module B) — pure grid math, synthetic."""
+"""Unit tests for geometry.py — pure grid math, synthetic."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def test_register_grid_nonuniform_aspect():
 
 
 def test_register_grid_applies_calibration():
-    # Wave 2.6: offset shifts the origin, pitch scales the (naive) cell size.
+    # offset shifts the origin, pitch scales the (naive) cell size.
     cfg = build_matcher_config(
         {
             "cols": 36,

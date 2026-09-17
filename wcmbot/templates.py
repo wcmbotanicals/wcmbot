@@ -1,7 +1,6 @@
 """Template registry.
 
-Ported from the legacy ``template_settings.py`` (clean code, reused as-is), but
-abstracted so runtime/arbitrary uploads can slot in later: anything that yields a
+Abstracted so runtime/arbitrary uploads can slot in later: anything that yields a
 ``TemplateSpec`` works, the JSON file is just the default source.
 """
 
@@ -51,7 +50,7 @@ class TemplateRegistry:
 
     def get(self, template_id: str) -> TemplateSpec:
         """Look up a template by id. Unknown ids raise — silently substituting
-        the default template would be a hidden fallback (no-fallbacks directive)."""
+        the default template would be a hidden fallback (no-fallbacks principle)."""
         try:
             return self.templates[template_id]
         except KeyError:
@@ -122,7 +121,7 @@ def config_for_spec(
     per-template overrides). The single registry->config builder — the app, the
     eval harness, and the gate tests all call this instead of re-spelling the
     ``{rows, cols, crop_x, crop_y, **overrides}`` merge. ``extra_overrides``
-    layer on top of the spec's (the harness's bake-off sweep channel); unknown
+    layer on top of the spec's (the harness's sweep channel); unknown
     keys raise as usual.
     """
     return build_matcher_config(

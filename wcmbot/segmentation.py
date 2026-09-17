@@ -1,6 +1,6 @@
 """Piece segmentation: photo -> clean binary foreground mask.
 
-**Wave-1 (agent A).** The ``Segmenter`` protocol is the only thing downstream
+The ``Segmenter`` protocol is the only thing downstream
 code depends on. The committed pipeline uses a single classical segmenter;
 ``RembgSegmenter`` is an explicitly selected optional alternative and raises a
 clear error when the dependency is absent (there is no runtime fallback).
@@ -76,7 +76,7 @@ def _quad_design(xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
 def _bg_distance_raw(image_bgr: np.ndarray) -> np.ndarray:
     """Threshold on the distance to the border background colour.
 
-    The Wave-1 Otsu-on-gray threshold failed on real photos (a blue piece on a
+    An Otsu-on-gray threshold failed on real photos (a blue piece on a
     beige table is colour-separable but not luminance-separable: Otsu latched
     onto the dark printed stripes). Instead the background is modelled from the
     border band — which is background by construction — in two parts:

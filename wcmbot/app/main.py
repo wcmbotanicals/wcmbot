@@ -3,7 +3,7 @@ for HuggingFace Spaces).
 
 CLI flags are the only tuning channel (no env vars): ``--accessible`` binds
 the LAN, ``--gpu`` selects the Torch backend — the parity-checked GPU seam,
-which is currently *slower* than the OpenCV CPU path (measured Wave 2.5:
+which is currently *slower* than the OpenCV CPU path (measured:
 2.5 s/piece on MPS vs 0.8 s CPU); it exists for future GPU deployments.
 """
 

@@ -1,6 +1,5 @@
-# CPU deployment image. The legacy CUDA + rembg-model image served the dropped
-# AI segmentation default; the committed pipeline is OpenCV-on-CPU (the Torch
-# backend is a parity seam, not a speed path — see reimplementation_plan.md).
+# CPU deployment image: the committed pipeline is OpenCV-on-CPU (the Torch
+# backend is a parity seam, not a speed path — see docs/architecture.md).
 FROM python:3.12-slim
 
 # opencv-python-headless needs glib (no libGL required).

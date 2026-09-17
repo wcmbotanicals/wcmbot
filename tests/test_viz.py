@@ -1,5 +1,5 @@
-"""Unit tests for viz.py (Wave-1 module C + Wave-3 view assembly) — synthetic
-shapes, shape/effect checks."""
+"""Unit tests for viz.py (primitives + view assembly) — synthetic shapes,
+shape/effect checks."""
 
 from __future__ import annotations
 

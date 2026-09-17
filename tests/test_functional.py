@@ -1,10 +1,10 @@
-"""Ground-truth gate against the NEW public API.
+"""Ground-truth gate against the public API.
 
-These are the ported correctness assertions (the non-negotiable gate). Ground
-truth is loaded from ``eval/data/`` — the values are sacred and must never be
-edited to make a regression pass (per AGENTS.md). The ratchet semantics live in
-ONE place — ``eval.harness.gate_verdict`` (aggregate-first, user decision, Wave
-2.5: overall matches outrank subsets) — and this file consumes that verdict
+These are the correctness assertions (the non-negotiable gate). Ground truth is
+loaded from ``eval/data/`` — the values are sacred and must never be edited to
+make a regression pass (per AGENTS.md). The ratchet semantics live in ONE
+place — ``eval.harness.gate_verdict`` (aggregate-first: overall matches
+outrank subsets) — and this file consumes that verdict
 rather than re-spelling the comparisons, so the pytest gate and ``python -m
 eval.harness`` can never disagree. The heavy runs happen once per module via
 fixtures; the runners themselves exercise the public API (``prepare_template``

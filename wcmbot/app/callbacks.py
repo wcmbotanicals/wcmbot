@@ -3,8 +3,8 @@
 Solve and frame callbacks return (or yield) the same fixed
 :data:`OUTPUT_FIELDS` tuple — session state plus the derived views. Candidate
 buttons return :data:`CANDIDATE_OUTPUT_FIELDS` values (``None`` = leave that
-output unchanged). Both contracts stay small and replace the legacy
-127-element output tuples.
+output unchanged). Both contracts stay small — never wide positional output
+tuples.
 
 :class:`AppRuntime` owns the template registry and a prepared-template cache
 keyed by ``(template_id, rotation)``; holding strong references keeps the
@@ -92,7 +92,7 @@ class AppRuntime:
 
     ``extra_overrides`` is the CLI's config channel (``--gpu`` ->
     ``{"backend": "torch"}``) layered through ``config_for_spec`` — no env
-    vars (the legacy ``WCMBOT_USE_TORCH`` plumbing is dead).
+    vars.
     """
 
     registry: TemplateRegistry

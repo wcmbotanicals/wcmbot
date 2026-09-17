@@ -12,9 +12,9 @@ requires-python = ">=3.12"
 license = { file = "LICENSE" }
 dynamic = ["version"]
 
-# The Wave-3 pruning: Pillow/plotly/onnxruntime/vismatch are gone (imaging is
-# cv2-only, the app uses plain Gradio images, the export CLI writes its own
-# PNG pHYs chunk). rembg/torch are optional extras — import-safe on HF CPU.
+# Deliberately minimal: no Pillow/plotly/onnxruntime (imaging is cv2-only, the
+# app uses plain Gradio images, the export CLI writes its own PNG pHYs chunk).
+# rembg/torch are optional extras — import-safe on HF CPU.
 # Floors, not pins (the user's latest-stack policy): the code needs OpenCV 5
 # (viz.draw_text uses its TrueType FontFace API — 4.x has none), and the gate
 # was last measured on numpy 2 / gradio 6.27. An existing venv would otherwise
@@ -35,24 +35,24 @@ space = "https://huggingface.co/spaces/wcmbotanicals/wcmbot"
 # Optional U^2-Net segmentation (config seg_mode="rembg"; not the committed path).
 rembg = ["rembg[cpu]"]
 # The parity-checked Torch correlation backend (--gpu). Measured NOT a speed
-# path on current hardware (Wave 2.5) — this is the future-GPU seam.
+# path on current hardware — this is the future-GPU seam.
 gpu = ["torch", "rembg[gpu]"]
 dev = ["ruff", "pytest", "playwright", "pytest-playwright", "versioneer[toml]", "torch"]
 
 [tool.ruff]
-# old/ is reference-only (not run, not linted); _version.py is generated.
-extend-exclude = ["old", "tmp", "wcmbot/_version.py", "versioneer.py"]
+# tmp/ is local scratch; _version.py and versioneer.py are generated/vendored.
+extend-exclude = ["tmp", "wcmbot/_version.py", "versioneer.py"]
 
 [tool.ruff.lint]
 # E/F = pyflakes+pycodestyle, I = isort, UP = pyupgrade (keeps PEP 585/604
-# modern typing enforced so later waves don't reintroduce legacy `typing` soup),
+# modern typing enforced — no `typing.List`/`Optional` soup),
 # B = bugbear.
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.per-file-ignores]
-# The ad-banner HTML is ported faithfully from the legacy app (key feature) —
-# its inline styles don't wrap at 88 columns; the module holds only that
-# ported content so the exemption covers nothing else.
+# The ad-banner HTML is carried over verbatim from the original app (key
+# feature) — its inline styles don't wrap at 88 columns; the module holds only
+# that content so the exemption covers nothing else.
 "wcmbot/app/ads.py" = ["E501"]
 
 [tool.pytest.ini_options]

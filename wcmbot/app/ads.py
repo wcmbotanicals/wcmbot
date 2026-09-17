@@ -1,7 +1,7 @@
-"""The joke ad banners — a KEY FEATURE ported faithfully from the legacy app
-(Muspan + logo data-URI, Schnakenberg kinetics, Julia compensation).
+"""The joke ad banners — a KEY FEATURE carried over verbatim from the original
+app (Muspan + logo data-URI, Schnakenberg kinetics, Julia compensation).
 
-Isolated in their own module: this is verbatim ported content (its inline HTML
+Isolated in their own module: this is verbatim content (its inline HTML
 styles carry a per-file E501 exemption in pyproject), not app logic.
 """
 
@@ -26,7 +26,7 @@ MUSPAN_LOGO_DATA_URI = _build_muspan_logo_data_uri()
 
 
 def random_ad() -> str:
-    """A random advertisement banner (HTML). Ported faithfully — these are a
+    """A random advertisement banner (HTML). Kept verbatim — these are a
     user-designated key feature, not filler."""
     logo_html = ""
     if MUSPAN_LOGO_DATA_URI:

@@ -1,4 +1,4 @@
-"""The correlation representation (bake-off axis B — resolved, ONE ships).
+"""The correlation representation (measured alternatives deleted; ONE ships).
 
 An image -> "field" transform used by the correlation backend. The
 representation owns its *imagery*: the template field (built once per engine),
@@ -8,21 +8,21 @@ geometry itself — rotate/resize/position — is the search's job).
 
 The committed representation is **gray_ccoeff**: plain grayscale with the
 masked mean subtracted per combo at ``finalize`` — a masked ``TM_CCOEFF``
-(illumination-robust) over the ``TM_CCORR_NORMED`` backend. Adopted in Wave
-2.5 when the gate's headline metric became the **aggregate** over all 73
-ground-truth cases (user decision: overall matches outrank subsets),
-re-measured under the faithful full-map prior + threaded search (2026-07-02):
+(illumination-robust) over the ``TM_CCORR_NORMED`` backend. Chosen on the
+gate's headline metric, the **aggregate** over all 73 ground-truth cases
+(overall matches outrank subsets), measured under the full-map soft prior
+(2026-07-02):
 
   - ``gray_ccoeff``: **71/73** on the current calibrated gate — singles 20/20,
     multipiece 25/25 + 26/28.
-  - ``binary`` (crisp median-threshold, the Wave-2 pick): **69/73** —
-    singles 20/20 but multipiece 24/25 + 25/28, sitting on the per-grid
-    floor with no headroom. Deleted; recover from git (`e2f1701`, or Wave
-    2.5 phase 3) if new evidence reopens the axis.
-  - B2 ``edge`` (Scharr magnitude at match scale): 6/20 singles in the Wave-2
-    bake-off — weak, long deleted.
+  - ``binary`` (crisp median-threshold): **69/73** — singles 20/20 but
+    multipiece 24/25 + 25/28, sitting on the per-grid floor with no
+    headroom. Deleted; recover from git (the parent of `3aed424`) if new
+    evidence reopens the question.
+  - ``edge`` (Scharr magnitude at match scale): 6/20 singles — weak,
+    deleted.
 
-The Wave-2 anti-blur findings still stand and apply to this imagery too: no
+The anti-blur findings apply to this imagery too: no
 pre-correlate blur anywhere (blurred patterns are "mush" that correlates
 ~0.7+ with any bright region — measured), and phase tolerance comes from the
 search's tilt refine, not from smoothing.

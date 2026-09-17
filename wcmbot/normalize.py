@@ -1,36 +1,34 @@
 """Piece-normalization front-end (corner/contour based).
 
-This is the principled replacement for the legacy heuristic deskew/scale/
-tab estimation. From a *clean mask-derived boundary* (see
-``segmentation.mask_boundary``) we recover 4 core corners and per-side
-flat/tab/hole types, which deterministically yield:
-  - ``deskew_deg``   (replaces Hough auto-align) — the small in-plane tilt
+Deterministic deskew/scale/tab estimation from geometry, not heuristics. From
+a *clean mask-derived boundary* (see ``segmentation.mask_boundary``) we recover
+4 core corners and per-side flat/tab/hole types, which deterministically yield:
+  - ``deskew_deg``   — the small in-plane tilt
   - ``core_side_px`` (registration-free core side; -> scale via geometry)
   - ``tabs_x``/``tabs_y``
 
-**Tab counting (operative definition, from the frozen ground truth + legacy scale
-model):** a tab is an *outward* protrusion that extends the piece bounding box.
+**Tab counting (operative definition, from the frozen ground truth):** a tab
+is an *outward* protrusion that extends the piece bounding box.
 ``tabs_x`` is the number of tab sides among {left, right}; ``tabs_y`` among
 {top, bottom}. Holes (inward) and flats count as 0 — that is why an interior piece
-can be (0,0) (all-hole) or (2,2) (all-tab). This matches the legacy fill-ratio
-behaviour (more protruding tabs => lower fill => higher count).
+can be (0,0) (all-hole) or (2,2) (all-tab).
 
-The committed method is the **turning-angle signature** (bake-off Method Z):
+The committed method is the **turning-angle signature**:
 curvature peaks on the clean contour locate the 4 sharp core corners — smooth
 tabs/holes spread their curvature and do not. The idea is adapted from Zolver
 (``Img/filters.py::my_find_corner_signature``), **MIT-licensed** — see the
 Acknowledgments in README. Reimplemented here from the algorithm, not copied.
-The Wave-2 bake-off also prototyped Method R (Harris + best-fitting-rectangle,
-reimplemented from the public ralbertazzi write-up) — deleted after measuring
-9/45 real-piece tab accuracy vs Z's 45/45 (Harris on a binary mask fires on
+A Harris + best-fitting-rectangle cornerer (reimplemented from the public
+ralbertazzi write-up) was prototyped too — deleted after measuring 9/45
+real-piece tab accuracy vs 45/45 here (Harris on a binary mask fires on
 tab/hole shoulders as readily as on true core corners).
 
 ``side_profiles`` is ordered ``[top, right, bottom, left]``. ``confidence`` is for
 diagnostics/validation ONLY — never a runtime fallback switch (no-fallbacks
-directive).
+principle).
 """
 
-# Attribution: Method Z's turning-angle cornering follows the approach of Zolver
+# Attribution: the turning-angle cornering follows the approach of Zolver
 # (https://github.com/Kawaboongawa/Zolver), MIT License, © the Zolver authors. The
 # algorithm is reimplemented here from that approach; no Zolver source code is
 # copied or vendored. MIT is compatible with this project's GPL-3.0 license.
@@ -215,7 +213,7 @@ def _classify_arc(
 
 def _assemble_norm(contour: np.ndarray, corners: np.ndarray) -> PieceNorm:
     """Shared back end: order corners, classify the 4 sides, derive deskew/scale/
-    tabs. Used by both Method Z and Method R after they locate the 4 corners."""
+    tabs, once the 4 corners are located."""
     quad = _order_quad(corners)
     centroid = contour.mean(axis=0)
     core = _core_side_px(quad)
@@ -252,7 +250,7 @@ def _assemble_norm(contour: np.ndarray, corners: np.ndarray) -> PieceNorm:
 
 
 # --------------------------------------------------------------------------- #
-# Method Z — turning-angle signature (adapted idea from Zolver, MIT)
+# Turning-angle signature (adapted idea from Zolver, MIT)
 # --------------------------------------------------------------------------- #
 # Quad selection over curvature-peak candidates. Greedy top-4 NMS failed on
 # real pieces: pointy tab tips out-peak rounded-off core
@@ -311,7 +309,7 @@ def _turning_corners(contour: np.ndarray) -> np.ndarray:
         if all(min(abs(idx - j), n - abs(idx - j)) >= min_sep for j in peaks):
             peaks.append(int(idx))
     if len(peaks) < 4:
-        raise ValueError("Method Z: found fewer than 4 convex corner candidates")
+        raise ValueError("normalize_piece: found fewer than 4 convex corner candidates")
 
     # cum[k] = net (signed) turn over turn[0:k]; margin keeps each side's
     # net-turn measurement clear of the corner peaks' own smoothed spread.
@@ -366,15 +364,17 @@ def _turning_corners(contour: np.ndarray) -> np.ndarray:
         if score > best_score:
             best_score, best_quad = score, quad
     if best_quad is None:
-        raise ValueError("Method Z: no corner combination forms a valid core quad")
+        raise ValueError(
+            "normalize_piece: no corner combination forms a valid core quad"
+        )
     return best_quad
 
 
 def normalize_piece(mask: np.ndarray) -> PieceNorm:
     """Normalize one piece from its clean {0,1} mask (the committed front-end:
     turning-angle cornering; idea from Zolver, MIT). The mask is the only input
-    the geometry needs — the printed imagery never enters (Canny-on-raw was the
-    legacy failure mode this module exists to kill)."""
+    the geometry needs — the printed imagery never enters (Canny on the raw photo
+    fires on printed content, which is why tabs come from the mask)."""
     contour = _largest_contour(mask)
     corners = _turning_corners(contour)
     return _assemble_norm(contour, corners)

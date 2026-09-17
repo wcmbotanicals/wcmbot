@@ -2,12 +2,12 @@
 
 Separate a photo of many pieces into per-piece regions, then yield a solved
 ``MatchPayload`` per piece. The committed separation method is **external
-contours** — the Wave-2 bake-off measured distance-transform/watershed against
-it and watershed lost decisively (17/28 regions detected on the crowded
+contours** — distance-transform/watershed was measured against it and lost
+decisively (17/28 regions detected on the crowded
 ``difficult_multipiece`` grid vs contours' 28/28: its distance peaks merge
 neighbouring pieces, a detection ceiling below the 24-correct gate minimum).
 Region *ordering* is cosmetic only (the gate scores by **set-match**), so
-the legacy ``median(h)*0.6`` row-clustering is demoted to presentation.
+the ``median(h)*0.6`` row-clustering is presentation only.
 
 **Ownership boundary (do not re-duplicate):** the crop-and-solve loop lives ONLY
 here. ``iter_multipiece_payloads`` crops each region from the in-memory BGR array
@@ -40,11 +40,11 @@ PAD_MIN_PX = 4
 # Speck floor, relative to the photo's own pieces rather than its frame: a
 # region counts as a piece if its area is at least SPECK_AREA_FRAC of the
 # typical piece area (the area-weighted median over candidate regions — specks
-# carry almost no area, so they cannot drag it down). The Wave-1 floor was a
-# frame fraction (0.2%), which capped the pieces per photo: a 112-piece mosaic
-# of the crowded gate grid (each piece ~0.1% of the frame) detected ZERO at
-# every working resolution (Wave-4 follow-up). Measured on every repo photo
-# (the 3 gate/ungated grids + 3 ungated multi-photos + all singles): whole
+# carry almost no area, so they cannot drag it down). A frame-fraction
+# floor (0.2%) capped the pieces per photo: a 112-piece mosaic of the crowded
+# gate grid (each piece ~0.1% of the frame) detected ZERO at every working
+# resolution. Measured on 3 grids, 3 other multi-piece photos and all the
+# singles: whole
 # pieces sit at 0.83-1.19x the typical area, the one real speck at 0.002x, so
 # any floor in [0.01, 0.8] separates them identically; 0.25 leaves room for
 # tab/hole-heavy pieces while still dropping frame-cut slivers too partial to
@@ -54,8 +54,8 @@ SPECK_AREA_FRAC = 0.25
 # area is estimated.
 MIN_AREA_PX = 400
 # Row-clustering tolerance for cosmetic top-to-bottom / left-to-right ordering
-# (fraction of median region height). This is the legacy median(h)*0.6 kept
-# verbatim — but ordering is presentation only (the gate scores by set-match), so
+# (fraction of median region height), inherited from the previous app
+# unmeasured — but ordering is presentation only (the gate scores by set-match), so
 # it is correctness-irrelevant and a low-priority re-derive candidate, not a
 # grandfathered heuristic that affects placement.
 ROW_CLUSTER_FRAC = 0.6

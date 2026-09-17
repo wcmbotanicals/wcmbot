@@ -1,4 +1,4 @@
-"""Deployment guards (Wave 4): what the HF Spaces CPU install relies on.
+"""Deployment guards: what the HF Spaces CPU install relies on.
 
 The Space installs only the core deps (``requirements.txt``) and the release
 sync runs on a bare runner, so two properties must hold beyond "the tests pass
@@ -110,7 +110,7 @@ def test_hf_sync_does_not_execute_network_installer_with_secret_scope():
 def test_hf_sync_stores_binary_media_through_xet():
     # The Hub rejects binary files pushed as plain Git blobs ("Your push was
     # rejected because it contains binary files"), whatever their size; a
-    # Wave-5 rewrite dropped git-xet and would have failed the next release.
+    # workflow rewrite once dropped Xet and would have failed the next release.
     workflow = (ROOT / ".github" / "workflows" / "hfsync.yml").read_text()
     assert "hf upload" in workflow
     assert "git push" not in workflow

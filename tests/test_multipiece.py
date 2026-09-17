@@ -1,7 +1,7 @@
-"""Unit tests for multipiece.py (Wave-1 module D) — synthetic multi-blob frames.
+"""Unit tests for multipiece.py — synthetic multi-blob frames.
 
-``iter_multipiece_payloads`` is exercised in the gate (Wave 2, once the pipeline
-is wired); here we test the separation/ordering it depends on in isolation.
+``iter_multipiece_payloads`` is exercised in the gate; here we test the
+separation/ordering it depends on in isolation.
 """
 
 from __future__ import annotations

@@ -10,7 +10,7 @@ Runs every frozen ground-truth case against the **new** public API and reports:
     anchor (see _report_singles)
   * runtime
 
-The hard gate (user decision, Wave 2.5) is the **aggregate ratchet**: total
+The hard gate is the **aggregate ratchet**: total
 correct over all gate cases — singles exact + multipiece set-match — must
 meet or beat the frozen ``baseline_gate.json`` record ("overall matches
 outrank subsets"), alongside the per-grid multipiece minima + tab floor and
@@ -19,10 +19,7 @@ the per-piece score anchor. Failing cases are named, never hidden.
 ``baseline.csv`` + ``baseline_gate.json`` are frozen from a gate-green FULL
 run of the adopted combo (regenerate deliberately via ``--freeze-baseline``;
 it refuses sweeps/stress runs and any run that does not meet the ratchet).
-The original legacy-matcher scores live on as ``baseline_legacy.csv``
-(history only, not loaded: the legacy "binary" mixed two imageries and
-several grass values came from its low-score fallback path, so its
-magnitudes anchor nothing). Ground-truth positions are sacred and must never
+Ground-truth positions are sacred and must never
 be altered; ``minimum_*``/ratchet values are gate *thresholds*, not ground
 truth.
 
@@ -30,8 +27,8 @@ The runners are **sweepable**: every runner takes an ``overrides`` dict
 layered onto each template's registry config via ``templates.config_for_spec``
 — e.g. ``{"grid_weight": 0.03, "seg_mode": "bg_distance"}`` — and returns
 dataclass results a driver script can aggregate (``--json`` emits them
-directly). This is how the Wave-2 bake-off picked the shipped combo; the
-losing axes' code is deleted, so the former axis keys no longer exist.
+directly). This is how every shipped method and constant was chosen; losing
+methods' code is deleted, so their config keys no longer exist.
 
 Usage:
     python -m eval.harness                              # full gate
@@ -434,8 +431,8 @@ def gate_verdict(
     semantics (the human report, --json, --freeze-baseline's refusals and the
     pytest gate all consume it; nothing re-spells the comparisons).
 
-    The hard gate is CORRECTNESS as an **aggregate ratchet** (user decision,
-    Wave 2.5 — overall matches outrank subsets): on a FULL run,
+    The hard gate is CORRECTNESS as an **aggregate ratchet** (overall
+    matches outrank subsets): on a FULL run,
     ``total_correct`` over all gate cases (singles exact + multipiece
     set-match) must meet or beat the frozen record, alongside the per-grid
     multipiece minima + tab floor. The singles component is reported but does

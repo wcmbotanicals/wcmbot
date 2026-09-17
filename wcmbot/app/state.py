@@ -1,10 +1,10 @@
 """Typed app session state.
 
-This is the Wave-3 replacement for the legacy app's dict soup: one
+One
 :class:`SolveSession` object travels through a single ``gr.State`` and every
 view is derived from it. A single-piece solve is simply a session of one
 :class:`PieceSolve` — there is one rendering path, not a single/batch pair of
-near-duplicates (the legacy app maintained both).
+near-duplicates.
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ class SolveSession:
 
     A session belongs to the (template, rotation) frame it was solved in; any
     frame change resets it (the app never displays placements in the wrong
-    frame, which the legacy app happily did). ``total_expected`` lets the
+    frame). ``total_expected`` lets the
     streamed view report progress ("3/28") before all pieces are solved;
     ``done`` flips on the final yield.
     """

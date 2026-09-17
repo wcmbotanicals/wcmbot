@@ -1,12 +1,12 @@
 """Grid registration and pixel<->cell mapping.
 
-**Wave-1 (agent B).** Maps the known ``cols×rows`` grid onto the template. The
-non-puzzle border is stripped **upstream** by ``imaging.crop_border`` (see
+Maps the known ``cols×rows`` grid onto the template. The non-puzzle border is
+stripped **upstream** by ``imaging.crop_border`` (see
 ``config.crop_x``/``crop_y``), so this registers the grid over the given
 (already-cropped) extent — naive origin ``(0, 0)`` and extent-division cell
-size, then corrected by the per-template ``GridCalibration`` (Wave 2.6:
-origin = offset, cell ×= pitch — both shipped templates carry non-zero
-offsets, so a calibrated origin is the norm, not the exception). Honours the
+size, then corrected by the per-template ``GridCalibration`` (origin = offset,
+cell ×= pitch — both shipped templates carry non-zero offsets, so a
+calibrated origin is the norm, not the exception). Honours the
 template's **non-uniform aspect** (cell width != cell height in general) and
 exposes the core-side -> scale relation the normalizer uses (one core side ≈
 one grid cell). ``crop_*`` is NOT consumed here.
@@ -139,7 +139,7 @@ def rotate_calibration(
     the piece's core point by ``ws/pw``, so a mirrored placement's core centre
     lands at ``extent - s - u`` for match scale ``s`` (~0.03-0.1 on the maze
     singles, measured). Edge is within ``s`` px of that; index is ``1 - s``
-    off (Wave-5 final review).
+    off.
     """
     if rotation not in TEMPLATE_ROTATIONS:
         raise ValueError(f"rotation must be one of {TEMPLATE_ROTATIONS}")
@@ -165,7 +165,7 @@ def register_grid(
     ``(0, 0)`` — ``cfg.crop_x``/``crop_y`` are consumed upstream by
     ``imaging.crop_border``, not here.
 
-    The calibration (Wave 2.6) then applies a per-template die-cut correction:
+    The calibration then applies a per-template die-cut correction:
     ``origin = (offset_x, offset_y)`` and ``cell *= (pitch_x, pitch_y)``. Identity
     by default, so an un-calibrated template registers exactly as before (naive
     division, origin 0). The correction is in *this* frame: registry values are

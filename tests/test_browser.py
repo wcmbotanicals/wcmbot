@@ -1,11 +1,11 @@
-"""Browser smoke (Wave 4): the real app, served by Gradio, driven by Chromium.
+"""Browser smoke: the real app, served by Gradio, driven by Chromium.
 
 Boots exactly what ``python -m wcmbot.app.main`` boots (``build_app`` +
 ``launch_kwargs``, minus the blocking launch) and exercises the wiring the unit
 tests cannot reach: upload-triggered solves, the streamed multipiece yields,
 the ``gr.render`` candidate controls, the settings events, and the stream
-lock. The lock is the Wave-4 stale-frame fix, which this smoke motivated: the
-Wave-3 ``cancels=`` wiring let a cancelled stream's in-flight yield land ~0.5 s
+lock. The lock is the stale-frame fix this smoke motivated: ``cancels=``
+wiring let a cancelled stream's in-flight yield land ~0.5 s
 after a frame reset (Gradio cancellation is cooperative), which no unit test
 could see.
 

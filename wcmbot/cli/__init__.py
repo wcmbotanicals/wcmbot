@@ -1,1 +1,1 @@
-"""CLI utilities (Wave 3). ``export_grid`` ports ``old/export_template_grid.py``."""
+"""CLI utilities. ``export_grid`` renders print-ready template grid sheets."""

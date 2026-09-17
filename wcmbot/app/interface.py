@@ -2,9 +2,8 @@
 
 Layout only: solving lives in ``callbacks``, pixels/markdown in ``views``.
 Per-piece candidate controls are built dynamically with ``@gr.render`` from
-the typed session state — the legacy app pre-allocated 50 hidden button
-groups and threaded their visibility through every callback (the infamous
-127-element tuples); all of that is gone.
+the typed session state — no pre-allocated pools of hidden buttons whose
+visibility every callback would have to thread through.
 """
 
 from __future__ import annotations
@@ -340,7 +339,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
         ]
         # A solve stream owns its session until it ends. Gradio cancellation
         # is cooperative: a cancelled stream still delivers the yield already
-        # computing on its worker thread (the Wave-4 browser smoke caught one
+        # computing on its worker thread (the browser smoke caught one
         # landing ~0.5 s AFTER a frame reset, leaving an old-frame table stuck
         # under the new dropdown value). So nothing that re-frames or re-solves
         # a session may interleave with a stream. Candidate changes for pieces

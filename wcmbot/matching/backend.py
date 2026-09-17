@@ -4,13 +4,13 @@ A CCORR_NORMED score map: given a template ``field`` and a finalized piece
 ``pattern`` (already masked by its representation — zeros outside the mask),
 return the score over every position. OpenCV is the reference (HF Spaces CPU
 is the deployment floor). Torch is an optional GPU accelerator that is
-parity-checked against OpenCV in Wave 2 (identical rankings, speed only).
+parity-checked against OpenCV (identical rankings, speed only).
 
 The masking semantics: the pattern is *zeroed* outside the mask before
 TM_CCORR_NORMED (so the pattern's norm only counts mask pixels, while the
 field's norm covers the full window). The frozen ``baseline.csv`` anchor
 scores assume these semantics — switching to mask-aware normalization (a
-measured Wave-2 dead end anyway) would change every magnitude and require a
+measured dead end anyway) would change every magnitude and require a
 deliberate ``--freeze-baseline`` re-anchor.
 """
 
@@ -51,7 +51,7 @@ class TorchBackend:
     on-device per backend instance — one backend lives inside one engine, so
     the cache is bounded at those two entries; small full-res ROI views
     (below ``_CACHE_MIN_PX``) upload per call, which is noise at their size.
-    Honesty note (Wave 2.5): torch is currently NOT a speed path —
+    Honesty note: torch is currently NOT a speed path —
     OpenCV-on-CPU is both the reference and the fast path; this backend is
     the parity-checked GPU seam. Batched candidate evaluation and
     pinned-memory transfers are deliberately deferred until a GPU deployment
