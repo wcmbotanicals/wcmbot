@@ -2,8 +2,9 @@
 
 Solve and frame callbacks return (or yield) the same fixed
 :data:`OUTPUT_FIELDS` tuple — session state plus the derived views. Candidate
-buttons update only their five affected views. Both contracts stay small and
-replace the legacy 127-element output tuples.
+buttons return :data:`CANDIDATE_OUTPUT_FIELDS` values (``None`` = leave that
+output unchanged). Both contracts stay small and replace the legacy
+127-element output tuples.
 
 :class:`AppRuntime` owns the template registry and a prepared-template cache
 keyed by ``(template_id, rotation)``; holding strong references keeps the
@@ -23,7 +24,7 @@ import pillow_heif
 from PIL import Image, UnidentifiedImageError
 
 from ..config import MatcherConfig
-from ..imaging import is_heif, limit_pixels, load_bgr
+from ..imaging import is_heif, load_bgr
 from ..multipiece import find_multipiece_regions, iter_region_crops
 from ..payload import PreparedTemplate
 from ..pipeline import find_piece, prepare_registered_template
@@ -33,9 +34,9 @@ from . import views
 from .state import PieceSolve, SolveSession
 
 # Quality of the JPEG an undisplayable upload is transcoded to (visually
-# lossless at the public app's bounded working resolution).
+# lossless). The copy keeps full resolution: it replaces the upload for the
+# solve too, and multipiece crops are cut from the full-resolution photo.
 TRANSCODE_JPEG_QUALITY = 95
-TRANSCODE_MAX_PIXELS = 6_000_000
 
 # Public Space resource limits. Gradio applies the byte cap before callbacks;
 # validate_upload repeats it and checks dimensions from the image header so
@@ -51,6 +52,9 @@ logger = logging.getLogger(__name__)
 #  diag_piece_mask, diag_piece_field, diag_template_field). Placement
 # confirmations react directly to the streamed session state.
 OUTPUT_FIELDS = 9
+# Candidate buttons: (location_md, summary_md, template_img, piece_image,
+#  piece_details); None leaves an output unchanged.
+CANDIDATE_OUTPUT_FIELDS = 5
 
 
 class UploadValidationError(ValueError):
@@ -122,20 +126,39 @@ def browser_displayable_upload(piece_path: str | None) -> str | None:
     Pillow opener) passes it through, the solve decodes it, but Chrome and
     Firefox render a broken image in the upload box. The interface swaps the
     upload for this copy before solving, so preview and solve see the same
-    pixels. Returns None for an already-displayable upload. Invalid uploads
-    raise for the interface's stable rejection boundary."""
+    pixels — at full resolution, so a HEIC batch photo is cropped and matched
+    exactly like a JPEG one (only detection runs at the working resolution).
+    Returns None for an already-displayable upload. Invalid uploads raise for
+    the interface's stable rejection boundary."""
     if not piece_path:
         return None
     validate_upload(piece_path)
     if not is_heif(piece_path):
         return None
-    image_bgr = limit_pixels(load_bgr(piece_path), TRANSCODE_MAX_PIXELS)
+    image_bgr = load_bgr(piece_path)
     out = Path(piece_path).with_suffix(".jpg")
     if not cv2.imwrite(
         str(out), image_bgr, [cv2.IMWRITE_JPEG_QUALITY, TRANSCODE_JPEG_QUALITY]
     ):
         raise UploadValidationError("could not create a browser preview")
     return str(out)
+
+
+def global_views(
+    runtime: AppRuntime,
+    session: SolveSession | None,
+    template_id: str,
+    rotation: int,
+    show_grid: bool,
+) -> tuple:
+    """The session-wide result views ``(location_md, summary_md,
+    template_img)`` — the ones every piece's candidate choice feeds into."""
+    _, template = runtime.prepared(template_id, int(rotation))
+    return (
+        views.location_markdown(session),
+        views.summary_markdown(session),
+        views.template_view(template, show_grid, session),
+    )
 
 
 def render_outputs(
@@ -149,13 +172,10 @@ def render_outputs(
     current (template, rotation) frame. A live session is always in that frame:
     the interface's stream lock makes a frame change impossible mid-solve, and
     every frame change resets the session."""
-    _, template = runtime.prepared(template_id, rotation)
     diag = views.diagnostics_views(session)
     return (
         session,
-        views.location_markdown(session),
-        views.summary_markdown(session),
-        views.template_view(template, show_grid, session),
+        *global_views(runtime, session, template_id, rotation, show_grid),
         session.overview_rgb if session is not None else None,
         *(diag[key] for key in DIAGNOSTIC_KEYS),
     )
@@ -309,29 +329,35 @@ def cycle_candidate(
     rotation: int,
     show_grid: bool,
 ) -> tuple:
-    """Advance one piece and return the views affected by that selection.
+    """Advance one piece's candidate; return :data:`CANDIDATE_OUTPUT_FIELDS`
+    values, ``None`` meaning "leave that output unchanged".
 
-    The shared ``PieceSolve`` is mutated in place, so an in-flight solve keeps
-    the choice on its later yields. Deliberately do not return the whole
-    session: a concurrent callback must not overwrite a newer streamed
-    session snapshot (notably its final ``done``/elapsed fields).
+    The shared ``PieceSolve`` is mutated in place, so a running stream shows
+    the choice on its next yield. While the stream runs, only the piece's own
+    image + details are written: the session this click read may already be
+    stale, and session-wide views rendered from it could land *after* the
+    stream's final yield (a stuck "Solving 28/28", a missing last row). The
+    interface redraws those views from the final session when the stream
+    ends; once the session is done, this callback owns them. It never writes
+    the session itself (the interface's follow-up step re-writes whatever
+    session is current, refreshing its idle expiry). An expired session says
+    so rather than blanking the results still on screen.
     """
-    selected: PieceSolve | None = None
-    if session is not None:
-        for piece in session.pieces:
-            if piece.index == piece_index:
-                piece.cycle(step)
-                selected = piece
-                break
-    _, template = runtime.prepared(template_id, int(rotation))
+    if session is None:
+        return (None, views.PROMPT_EXPIRED, None, None, views.PROMPT_EXPIRED)
+    selected = next((p for p in session.pieces if p.index == piece_index), None)
+    if selected is None:
+        return (None,) * CANDIDATE_OUTPUT_FIELDS
+    selected.cycle(step)
+    piece_views = (
+        views.piece_confirmation_view(selected),
+        views.piece_confirmation_markdown(selected),
+    )
+    if not session.done:
+        return (None, None, None, *piece_views)
     return (
-        views.location_markdown(session),
-        views.summary_markdown(session),
-        views.template_view(template, show_grid, session),
-        views.piece_confirmation_view(selected) if selected is not None else None,
-        views.piece_confirmation_markdown(selected)
-        if selected is not None
-        else views.PROMPT_DETAILS,
+        *global_views(runtime, session, template_id, rotation, show_grid),
+        *piece_views,
     )
 
 

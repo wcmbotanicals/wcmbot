@@ -103,16 +103,18 @@ uv run python -m wcmbot.app.main --gpu
    Settings, along with template choice and rotation)
 2. **Upload a photo** (JPEG/PNG/WebP, or HEIC straight from an iPhone) —
    matching runs automatically on upload (the button
-   re-runs it); multipiece mode streams results piece by piece, and the
-   upload, template/rotation and grid controls stay locked until the stream
-   finishes (a running solve owns its results)
+   re-runs it); dropping a new photo onto a shown one replaces it in one go.
+   Multipiece mode streams results piece by piece, and the upload,
+   template/rotation and grid controls stay locked until the stream finishes
+   (a running solve owns its results)
 3. **Read the placement** — row/column/rotation per piece, with a colour-coded
    table and numbered outlines on the template in batch mode
 4. **Confirm visually** — every piece appears as soon as it is solved, rotated
    next to a borderless, outline-only crop of its matched region
 5. **Cycle candidates** — each piece's Prev/Next controls sit directly below
-   its confirmation and step through the ranked alternatives; diagnostic panels
-   (mask + correlation imagery) are available for single-piece mode
+   its confirmation and step through the ranked alternatives, already while
+   the rest of a batch is still solving; diagnostic panels (mask + correlation
+   imagery) are available for single-piece mode
 
 ### Running with Docker
 
@@ -152,13 +154,18 @@ DPI in the PNG so it prints at true physical size.
 Push the repository to a Space; `app.py` is the Spaces entry point and
 `requirements.txt` the dependency list (core deps only — no extras). The CPU
 pipeline is the reference deployment. Releases sync automatically: pushing a
-`v*` tag runs `.github/workflows/hfsync.yml`. CI's `core-deps` job reproduces
-the Space install (Python 3.12, `requirements.txt`, gradio pinned to the
-README's `sdk_version`) and runs the non-browser suite on it.
+`v*` tag runs `.github/workflows/hfsync.yml`, which uploads a snapshot with the
+`hf` CLI (the Hub only accepts the template/piece images through its Xet
+storage, not as plain Git blobs). CI's `core-deps` job reproduces the Space
+install (Python 3.12, `requirements.txt`, gradio pinned to the README's
+`sdk_version`) and runs the non-browser suite on it.
 
 The public app accepts image uploads up to 25 MB / 50 megapixels and at most
-128 detected regions per batch. Solve work is serialized with a three-request
-waiting queue. Inactive session/cache data expires after 15 minutes.
+128 detected regions per batch. Solves run one at a time (180 s limit each);
+the shared event queue holds at most 16 waiting events of any kind, so
+uploads and cached images are kept for an hour, longer than the worst-case
+wait. A solve's results expire after 15 minutes without activity (reviewing
+candidates counts as activity).
 
 ## Testing
 

@@ -183,8 +183,12 @@ tests/               # test_contracts.py (live pins), test_functional.py (the li
   away); the unlock hangs off the solve step's `.then` AND `.failure`. Gradio
   cancellation is cooperative, so no frame change may interleave with a
   stream. Confirmations for completed pieces accumulate immediately and their
-  candidate controls remain live; those callbacks mutate only their shared
-  `PieceSolve` and affected views, never write a stale whole-session snapshot.
+  candidate controls remain live; mid-stream those callbacks mutate the shared
+  `PieceSolve` and write only that piece's image + details (the stream's next
+  yield carries the choice into the table/template, and the unlock step
+  redraws them from the final session). They never write the session: a
+  queue-free follow-up re-writes the *current* one to refresh its idle
+  expiry.
 - **Template rotations** → `pipeline.prepare_template` enforces
   `geometry.TEMPLATE_ROTATIONS` (0/180) and the registry rejects any other
   `default_rotation`; consumers never re-check. **Registered template →
@@ -301,7 +305,8 @@ refine × coarse-to-fine scale refine around the front-end estimate.
   multipiece speck floor (the frame-fraction floor capped pieces per photo).
   See Progress.
 - **5 — Grand review: DONE.** Fresh-eyes multi-model report, one main-agent
-  fix pass, then a final single-model audit; gate held at 71. See Progress.
+  fix pass, then a final single-model audit and its folds; gate held at 71.
+  See Progress.
 - **6 — Post-mortem & polish:** plan-vs-shipped, lessons learned, README/FEATURES.
 - **Merge (after 6) — keep a `legacy` branch (user note):** before merging
   `rebuild` into `main`, branch the pre-merge `main` as `legacy` and push it,
@@ -908,8 +913,8 @@ single-model review then drove the last fail-closed and concurrency fixes:
   representation fields use genuinely immutable bytes-backed arrays, so an
   identity-keyed engine cannot silently go stale. Expanded arbitrary-angle
   rotation uses pixel-centre geometry + outward-rounded extents (negative
-  angles included), and 180° grid calibration uses the discrete pixel map
-  `(x,y) -> (W-1-x,H-1-y)`; a live default-180 maze solve pins the result.
+  angles included). (A 180° calibration switch to the pixel-index map
+  `(x,y) -> (W-1-x,H-1-y)` was reverted in the final audit — see below.)
   Multipiece foreground detection now dispatches through the selected
   segmenter too — explicit `rembg` selection no longer silently runs the
   classical detector.
@@ -919,22 +924,24 @@ single-model review then drove the last fail-closed and concurrency fixes:
   sanitized in the UI, and interrupted/timed-out streams become a finished
   retry/split-batch error rather than a permanent "Solving" state. All Gradio
   endpoints are private/queue-only; solve work has one global concurrency
-  lane, a three-request queue, 180 s deadline, bounded thread/session/cache
-  settings and 15-minute expiry. Browser tests pin the direct-HTTP rejection.
+  lane, a 180 s deadline and bounded thread/session/queue/cache settings
+  (values re-derived in the final audit — see below). Browser tests pin the
+  direct-HTTP rejection.
 - *Placement review (user follow-up):* the focused-only confirmation was
   reverted. Confirmations accumulate as each piece finishes with no pagination
   or count limit; each candidate switcher and its score/details sit directly
-  beneath that piece and remain usable while later pieces solve. Candidate
-  callbacks mutate the shared `PieceSolve` and only five affected views — they
-  never write a stale whole-session snapshot over a newer stream yield. The
+  beneath that piece and remain usable while later pieces solve (see Session
+  ownership for what those callbacks may write). The
   matched-region crop has zero decorative border, so both halves display at
   the same scale. The live browser test checks an in-progress candidate change
   and all 25 retained image sources.
 - *Deployment/release hygiene:* Docker runs as an unprivileged user over a
   root-owned app tree and a strict allow-list context (host bytecode excluded).
   Wheels carry only the four runtime media assets and load them after
-  relocation. HF sync no longer executes a network-fetched installer, scopes
-  its token to the push step and uses ordinary sub-limit blobs. CI now enforces
+  relocation. HF sync no longer executes a network-fetched installer and
+  scopes its token to the push step (its first rewrite pushed the images as
+  plain Git blobs, which the Hub rejects — fixed in the final audit). CI now
+  enforces
   formatting as well as lint; export DPI, setup examples and stale algorithm
   claims were corrected.
 - *Gate fail-closed:* the score anchor now requires a present, exact-coverage,
@@ -943,11 +950,12 @@ single-model review then drove the last fail-closed and concurrency fixes:
   accepted only for an explicit full `--freeze-baseline` bootstrap; negative
   jitter is rejected. Contract tests cover each path.
 - *Post-review UX and fixture cleanup:* a populated Gradio Image now accepts a
-  replacement in one drop. A narrow client shim snapshots the native files
-  before Gradio 6.27 clears the preview and awaits a render tick (which lost
-  the transfer in affected browsers), then drives Gradio's normal clear/upload
-  path; a native Chromium file-drag test proves the preview and solve both
-  change. `sample_puzzle` is now the descriptive `maze_puzzle`, with singles
+  replacement in one drop. Gradio 6.27 clears the preview and awaits a render
+  tick before reading the drop, by which point Chromium has invalidated the
+  native DataTransfer; a client shim (`interface.DROP_HANDLING_JS`) saves the
+  files synchronously and feeds Gradio's hidden uploader. A native Chromium
+  file-drag test proves the preview and solve both change (and fails with the
+  shim disabled). `sample_puzzle` is now the descriptive `maze_puzzle`, with singles
   consistently named `maze_piece_N`; untested duplicate/legacy images and
   their obsolete calibration manifest were removed. A deployment contract
   keeps the shipped piece tree exactly equal to the single- and multipiece
@@ -956,3 +964,57 @@ single-model review then drove the last fail-closed and concurrency fixes:
   skipped** (including Playwright, relocatable-wheel and deployment tests);
   full harness **PASS 71** = 20/20 singles + 25/25 + 26/28 multipiece, tab
   floor and baseline anchor green (mean single 0.58 s; grids 4.7/5.2 s).
+- *Final audit folds (single-model review; every item reproduced or measured,
+  each new test fails against the pre-fix code):*
+  - **Release sync:** the Hub rejects binary files pushed as plain Git blobs,
+    whatever their size, so the next tag would have failed. `hfsync.yml` now
+    uploads the snapshot with `hf upload --delete "*"` (Xet via PyPI's
+    `huggingface_hub`, no install script; `.gitattributes` is always kept);
+    a deployment test pins it.
+  - **Session eviction:** `state_session_capacity=16` evicts LRU sessions and
+    their `gr.render` event handlers — after 17 page loads an earlier
+    visitor's Prev/Next failed server-side (`KeyError`). Now 2000 (an idle
+    session measured ~110 KB; results are freed by the 15-minute State TTL,
+    not eviction). That TTL counts from the last *write*, which clicks never
+    made: a queue-free follow-up re-writes the current session (identity
+    hash → no re-render), and an already-expired session answers with an
+    explicit message instead of blanking the results.
+  - **Queue cap:** Gradio's `max_size` counts every waiting event across all
+    lanes (ads, lock steps, confirmation renders, clicks), so 3 starved page
+    loads behind queued solves. Now 16, with the cache age raised to 1 h so a
+    queued upload outlives its worst-case wait (a 28-piece batch caches
+    ~25 MB).
+  - **Stale session-wide views:** a click read the session at preprocess and
+    rendered table/summary/template from it, so one in flight at the final
+    yield left "Solving 28/28" stuck. Mid-stream clicks now write only their
+    piece; the unlock step redraws the session-wide views from the final
+    session. The pair cache is keyed by candidate index and each view reads
+    the index once (a racing render could pair one candidate's pixels with
+    another's header).
+  - **Layout drift (desktop and phone):** the results table grew a row per
+    piece above the confirmations, moving them ~1000 px during a 28-piece
+    stream (799 px in the regression test's run). Batch mode fixes its height
+    (320 px, scrolling); the browser test pins zero drift.
+  - **Drop shim:** swallowing the drop left Gradio's drag highlight stuck, and
+    a pasted (clipboard-source) image has no file input, so its replacement
+    drop only cleared. The shim now re-dispatches a file-less drop through
+    Gradio's own handler (clears, selects the upload source, resets the
+    highlight) before feeding the saved files; exactly one upload is sent.
+    A page-level guard refuses file drags nothing else accepts (e.g. the
+    locked upload mid-stream), which a browser would otherwise open in the
+    tab. Pinned in Chromium: replacement, pasted-image replacement, drop on
+    the empty upload, highlight, refusal while locked. Mobile: drops never
+    occur from touch, so phones use Gradio's tap-to-upload path unchanged.
+  - **180° calibration:** reverted to the edge map `u -> extent - u`. The
+    search places core centres by scaling an index-space point by `ws/pw`,
+    so a mirrored placement lands at `extent - s - u` for match scale `s`
+    (measured 0.03-0.1 on the maze singles): edge is within `s`, the
+    pixel-index map `1 - s` (~1 px) off, skewing the 180° soft prior. The
+    e2e test now checks lattice/centre coherence (fails with the index map).
+  - **Smaller:** the results table's piece colours never rendered (the theme
+    colours `<strong>`; the style now sits on it); Prev/Next are touch-sized
+    (40 px, was 26); HEIC uploads transcode at full resolution (the 6 MP copy
+    also fed the solve, so batch crops were downscaled); the fixture-corpus
+    test compares `git ls-files` (an untracked `.DS_Store` failed it on
+    macOS); docs corrected (CLAUDE.md status, FEATURES stream lock, README
+    queue/expiry, a `sample`→`maze` rename that hit a verb in `search.py`).

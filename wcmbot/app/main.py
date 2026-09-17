@@ -16,7 +16,7 @@ import pillow_heif
 
 from ..templates import load_template_registry
 from .callbacks import MAX_UPLOAD_BYTES, AppRuntime
-from .interface import build_interface
+from .interface import STATE_SESSION_CAPACITY, build_interface
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -76,7 +76,7 @@ def launch_kwargs(args: argparse.Namespace) -> dict[str, object]:
         "theme": gr.themes.Soft(),
         "max_file_size": MAX_UPLOAD_BYTES,
         "max_threads": 4,
-        "state_session_capacity": 16,
+        "state_session_capacity": STATE_SESSION_CAPACITY,
         "show_error": False,
         "enable_monitoring": False,
     }

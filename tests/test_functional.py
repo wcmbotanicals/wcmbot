@@ -97,17 +97,38 @@ def test_overall_gate_passes(verdict, singles_results):
 
 
 @pytest.mark.e2e
-def test_sample_default_180_rotation_maps_a_known_piece(singles_results):
+def test_maze_default_180_rotation_maps_a_known_piece(singles_results):
     """The app's maze template defaults to 180°, while the frozen singles
-    are measured at 0°. Pin the real image/frame transform, not only grid math.
+    are measured at 0°. Pin the real image/frame transform, not only grid math:
+    the reported cell mirrors, AND the calibrated 180° lattice stays coherent
+    with the search's own match centres (a pixel-index calibration map once
+    put it ~1 px off them — cells still right, the soft prior quietly skewed).
     """
-    case = next(r.case for r in singles_results if r.case.template_id == "maze_puzzle")
+    case = next(r.case for r in singles_results if r.case.piece == "maze_piece_5.jpg")
     spec = load_template_registry().get(case.template_id)
-    cfg, prepared = prepare_registered_template(spec, rotation=spec.default_rotation)
-    payload = find_piece(load_bgr(str(spec.piece_dirs[0] / case.piece)), prepared, cfg)
-    top = payload.matches[0]
+    piece = load_bgr(str(spec.piece_dirs[0] / case.piece))
+    cfg, at0 = prepare_registered_template(spec, rotation=0)
+    _, at180 = prepare_registered_template(spec, rotation=spec.default_rotation)
+    m0 = find_piece(piece, at0, cfg).matches[0]
+    top = find_piece(piece, at180, cfg).matches[0]
     assert (top.row, top.col, top.rot) == (
         spec.rows + 1 - case.row,
         spec.cols + 1 - case.col,
         (case.rot + 180) % 360,
     )
+    # Precondition: the same placement, mirrored pixel-for-pixel.
+    h, w = at0.shape
+    assert top.tl == (w - m0.br[0], h - m0.br[1])
+    # Its core centre sits at the mirrored lattice position to within the
+    # match scale (~0.035 px here); the pixel-index map was ~0.97 px off.
+    g0, g180 = at0.grid, at180.grid
+    u0 = (
+        (m0.center[0] - g0.origin_x) / g0.cell_w,
+        (m0.center[1] - g0.origin_y) / g0.cell_h,
+    )
+    u180 = (
+        (top.center[0] - g180.origin_x) / g180.cell_w,
+        (top.center[1] - g180.origin_y) / g180.cell_h,
+    )
+    assert abs(g0.cols - u0[0] - u180[0]) * g0.cell_w < 0.5
+    assert abs(g0.rows - u0[1] - u180[1]) * g0.cell_h < 0.5

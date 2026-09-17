@@ -32,12 +32,16 @@ Full architecture and measurement history live in `reimplementation_plan.md`.
 ### 2. Gradio web interface
 
 - **Auto-solve on upload** (drag & drop / clipboard), with a re-run button;
-  JPEG/PNG/WebP and iPhone **HEIC** photos (HEIC is converted to JPEG so every
-  browser can preview it); an unreadable file says so instead of failing
-  silently
-- **A running solve owns its results**: the upload, template/rotation and
-  grid controls (and candidate buttons) are locked until a stream finishes,
-  so no stale yield can ever land over a newer view
+  dropping a new photo onto a shown one replaces it in a single drop;
+  JPEG/PNG/WebP and iPhone **HEIC** photos (HEIC is converted to a
+  full-resolution JPEG so every browser can preview it); an unreadable file
+  says so instead of failing silently; a file dropped outside the upload box
+  is ignored rather than opened by the browser
+- **A running solve owns its session**: the upload, template/rotation and
+  grid controls are locked until a stream finishes, so no re-frame or re-solve
+  can interleave with it. Pieces already solved stay reviewable: their
+  candidate buttons work mid-stream, and the table/template pick up the choice
+  on the stream's next update
 - **Single-piece and multipiece (batch) modes** sharing one rendering path
 - **Numbered multipiece overview** of the detected pieces; specks are judged
   against the photo's own pieces (not the frame size), so a photo can hold
@@ -45,9 +49,11 @@ Full architecture and measurement history live in `reimplementation_plan.md`.
 - **Placement confirmation views**: the piece rotated to its matched
   orientation beside a tight, outline-only zoom of the matched region (no
   shaded overlays obscuring the template)
-- **Colour-coded results table** (row / col / rotation per piece)
-- **Per-piece candidate cycling** (Prev/Next) built dynamically from typed
-  session state
+- **Colour-coded results table** (row / col / rotation per piece), in a
+  fixed-height scroll box during batches so the confirmations below never
+  shift while you review them
+- **Per-piece candidate cycling** (Prev/Next, touch-sized) built dynamically
+  from typed session state
 - **Grid overlay** with row/column labels; **template rotation** (0°/180° —
   the matching grid does not transpose, so quarter turns would desynchronize
   the numbered grid from the matcher's cells; turn the photo instead)

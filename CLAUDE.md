@@ -15,7 +15,7 @@ occupies in a known puzzle **template** image. It is a *match-piece-to-template 
   `media/templates/templates.json`). Pieces live under `media/pieces/<template_id>/`.
 - Deployment targets: **HuggingFace Spaces (CPU)** must work; **local GPU** optional.
 
-## ⚠️ Current status: mid-rebuild (Waves 0–4 done; Wave 5 grand review next)
+## ⚠️ Current status: mid-rebuild (Waves 0–5 done; Wave 6 post-mortem & polish next)
 
 The legacy code decayed (`old/wcmbot/matcher.py` ≈ 5072 lines; `old/app.py` ≈ 1919 lines),
 so we are doing a **ground-up rebuild** on branch `rebuild`. **Before writing rebuild
@@ -42,7 +42,14 @@ harness-derived 6 MP working-resolution cap on input photos. User-review
 follow-ups: cell-filling export labels, HEIC uploads (`pillow-heif`; the app
 transcodes them to JPEG for the browser preview) and a multipiece speck floor
 relative to the typical piece (the old frame-fraction floor detected zero
-pieces on a 112-piece photo).
+pieces on a 112-piece photo). Wave 5 was the grand review: fail-closed config/
+gate, public-app resource bounds, live per-piece candidate review during a
+stream, and a client drop shim (`interface.DROP_HANDLING_JS`: one-drop
+replacement of a populated upload + a page-level file-drop guard). Its final
+audit fixed the HF sync (binaries must go through Xet — `hf upload`), session
+eviction killing `gr.render` buttons, a global queue cap starving light events,
+confirmations drifting under a growing results table, and a 180° calibration
+map that disagreed with the search's own match centres.
 
 ## The ground-truth gate (never regress this)
 

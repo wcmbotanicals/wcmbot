@@ -83,12 +83,10 @@ class GridRegistration:
         print export's template upscaled to its DPI), so a drawing made on the
         resized image lands on the same physical cells.
 
-        The lattice lives in **edge coordinates** — :func:`register_grid` spans
-        ``[0, extent]`` while calibration centres are image pixel coordinates;
-        :func:`rotate_calibration` therefore uses the discrete-image point map
-        ``u -> extent - 1 - u``
-        — where ``cv2.resize`` (pixel-centre aligned in index terms) is a pure
-        scale ``u -> u·s``: origin and pitch both just scale."""
+        The lattice lives in **edge coordinates** (:func:`register_grid` spans
+        ``[0, extent]``; :func:`rotate_calibration` maps ``u -> extent - u``),
+        where ``cv2.resize`` is a pure scale ``u -> u·s``: origin and pitch
+        both just scale."""
         return replace(
             self,
             cell_w=self.cell_w * sx,
@@ -130,11 +128,18 @@ def rotate_calibration(
     calibrations are all fit at 0°: maze over its rotation-0 singles, grass
     over its rotation-0 corner anchors).
 
-    Calibration offsets locate a centre lattice in pixel coordinates. A 180°
-    ``numpy.rot90`` maps pixel centres by ``(x, y) -> (W-1-x, H-1-y)``; the
-    reversed lattice therefore gains the corresponding ``-1`` on each axis.
-    Pitches are axis-length ratios and stay unchanged. ``unrotated_shape`` is
-    the (H, W) of the 0°-frame image the calibration was fit on.
+    The calibrated grid spans ``[offset, offset + pitch·extent]`` per axis in
+    edge coordinates; rotating the image 180° maps ``u -> extent - u``, so the
+    box's far corner becomes the rotated frame's offset (pitches are
+    axis-length ratios and stay unchanged). ``unrotated_shape`` is the (H, W)
+    of the 0°-frame image the calibration was fit on.
+
+    Edge, not pixel-index (``u -> extent - 1 - u``), is the map the lattice's
+    consumers actually follow: the drawn grid is edges, and the search scales
+    the piece's core point by ``ws/pw``, so a mirrored placement's core centre
+    lands at ``extent - s - u`` for match scale ``s`` (~0.03-0.1 on the maze
+    singles, measured). Edge is within ``s`` px of that; index is ``1 - s``
+    off (Wave-5 final review).
     """
     if rotation not in TEMPLATE_ROTATIONS:
         raise ValueError(f"rotation must be one of {TEMPLATE_ROTATIONS}")
@@ -142,8 +147,8 @@ def rotate_calibration(
         return cal
     h, w = unrotated_shape
     return GridCalibration(
-        offset_x=w * (1.0 - cal.pitch_x) - cal.offset_x - 1.0,
-        offset_y=h * (1.0 - cal.pitch_y) - cal.offset_y - 1.0,
+        offset_x=w * (1.0 - cal.pitch_x) - cal.offset_x,
+        offset_y=h * (1.0 - cal.pitch_y) - cal.offset_y,
         pitch_x=cal.pitch_x,
         pitch_y=cal.pitch_y,
     )

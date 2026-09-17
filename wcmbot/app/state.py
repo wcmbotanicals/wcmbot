@@ -25,10 +25,13 @@ class PieceSolve:
     truth value), and Gradio compares state values when dispatching events.
 
     ``index`` is the 1-based display index (region order in multipiece mode).
-    ``match_index`` selects the candidate currently shown; cycling it clears
-    the cached ``pair_rgb`` so the view re-renders lazily. ``error`` carries a
-    per-piece failure without aborting the rest of a batch — the UI is the one
-    boundary that degrades per piece; the pipeline itself stays fail-loud.
+    ``match_index`` selects the candidate currently shown. ``pair_cache``
+    holds one rendered placement pair *with the candidate index it shows*, so
+    a render racing a candidate change (the stream's confirmation re-render,
+    or Prev and Next landing together) can never serve one candidate's pixels
+    under another's header. ``error`` carries a per-piece failure without
+    aborting the rest of a batch — the UI is the one boundary that degrades
+    per piece; the pipeline itself stays fail-loud.
     """
 
     index: int
@@ -36,9 +39,10 @@ class PieceSolve:
     region: MultipieceRegion | None = None
     match_index: int = 0
     error: str | None = None
-    # Presentation cache for the current candidate: streamed layout updates
-    # reuse the pixels for confirmations already on screen.
-    pair_rgb: np.ndarray | None = None
+    # Presentation cache: (candidate index, pair pixels), replaced as one
+    # attribute so concurrent readers see a consistent pair. Streamed layout
+    # updates reuse the pixels for confirmations already on screen.
+    pair_cache: tuple[int, np.ndarray] | None = None
 
     @property
     def match(self) -> Match | None:
@@ -48,12 +52,11 @@ class PieceSolve:
         return self.payload.matches[self.payload.clamp_index(self.match_index)]
 
     def cycle(self, step: int) -> None:
-        """Advance the shown candidate by ``step`` (wraps), dropping the cached
-        pair render."""
+        """Advance the shown candidate by ``step`` (wraps); the pair cache
+        is keyed by candidate, so the next view re-renders lazily."""
         if self.payload is None or not self.payload.matches:
             return
         self.match_index = (self.match_index + step) % len(self.payload.matches)
-        self.pair_rgb = None
 
 
 @dataclass(slots=True, eq=False)

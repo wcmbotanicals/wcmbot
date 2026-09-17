@@ -17,6 +17,7 @@ chromium``); deselect with ``-m "not browser"``.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import urllib.error
@@ -25,11 +26,12 @@ from pathlib import Path
 
 import cv2
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Browser, Page, expect
 
 from eval.harness import load_multipiece_expected, load_singles
 from wcmbot.app import views
 from wcmbot.app.main import build_app, build_arg_parser, launch_kwargs
+from wcmbot.viz import PIECE_COLORS
 
 pytestmark = pytest.mark.browser
 
@@ -81,8 +83,16 @@ def _upload(page: Page, path: Path) -> None:
     page.locator("#piece-input input[type=file]").set_input_files(str(path))
 
 
+def _truth(case) -> re.Pattern[str]:
+    return re.compile(
+        rf"Row:\s*{case.row}\s+Col:\s*{case.col}\s+Rotation:\s*{case.rot}°"
+    )
+
+
 def _drop_upload(page: Page, path: Path) -> None:
-    """Drop a file on Gradio's upload, including over an existing preview."""
+    """Drop a file on Gradio's upload, including over an existing preview.
+    ``path`` must be absolute: the browser process resolves drag files."""
+    path = path.resolve()
     target = page.locator('#piece-input [data-testid="image"]')
     target.scroll_into_view_if_needed()
     box = target.bounding_box()
@@ -98,7 +108,7 @@ def _drop_upload(page: Page, path: Path) -> None:
                 {"type": event, **point, "data": drag_data},
             )
         # Keep the native drag alive through the app's async upload and prove
-        # the replacement preview is committed before returning.
+        # the preview is committed before returning.
         expect(page.locator("#piece-input img")).to_have_attribute(
             "src", re.compile(re.escape(path.name)), timeout=10_000
         )
@@ -148,7 +158,10 @@ def test_single_piece_solve_cycle_and_diagnostics(page: Page, app_url: str):
     candidates = page.locator("#confirmation-piece-1:visible").last
     first = re.compile(r"Piece 1 candidates:\s*1/\d+")
     expect(candidates).to_contain_text(first)
-    candidates.get_by_role("button", name="Next ▶").click()
+    next_button = candidates.get_by_role("button", name="Next ▶")
+    # A usable touch target on phones ("sm" rendered 26 px tall).
+    assert next_button.bounding_box()["height"] >= 36
+    next_button.click()
     expect(candidates).to_contain_text(re.compile(r"Piece 1 candidates:\s*2/\d+"))
     expect(location).not_to_have_text(truth)
     candidates.get_by_role("button", name="◀ Prev").click()
@@ -162,30 +175,71 @@ def test_single_piece_solve_cycle_and_diagnostics(page: Page, app_url: str):
 def test_drop_replaces_existing_upload_and_solves_once(page: Page, app_url: str):
     first = next(c for c in load_singles() if c.piece == "grass_piece_4.jpg")
     replacement = next(c for c in load_singles() if c.piece == "grass_piece_5.jpg")
+    uploads: list[str] = []
+    page.on(
+        "request",
+        lambda r: uploads.append(r.url) if "/gradio_api/upload?" in r.url else None,
+    )
     _open(page, app_url)
     _open_settings(page)
     page.get_by_label("Multipiece mode (batch)").uncheck()
 
-    _upload(page, PIECES / first.template_id / first.piece)
+    # A drop on the EMPTY upload stays Gradio's own path (the page-level
+    # file-drop guard must not swallow it).
+    _drop_upload(page, PIECES / first.template_id / first.piece)
     location = page.locator("#location")
-    expect(location).to_have_text(
-        re.compile(
-            rf"Row:\s*{first.row}\s+Col:\s*{first.col}\s+Rotation:\s*{first.rot}°"
-        ),
-        timeout=SOLVE_TIMEOUT_MS,
-    )
+    expect(location).to_have_text(_truth(first), timeout=SOLVE_TIMEOUT_MS)
     expect(page.locator("#piece-input input[type=file]")).to_have_count(1)
+    assert len(uploads) == 1
 
     # One drop over the populated preview must replace and solve; no X click
-    # or second drop should be necessary.
+    # or second drop should be necessary — and exactly one upload is sent.
     _drop_upload(page, PIECES / replacement.template_id / replacement.piece)
-    expect(location).to_have_text(
-        re.compile(
-            rf"Row:\s*{replacement.row}\s+Col:\s*{replacement.col}"
-            rf"\s+Rotation:\s*{replacement.rot}°"
-        ),
-        timeout=SOLVE_TIMEOUT_MS,
+    expect(location).to_have_text(_truth(replacement), timeout=SOLVE_TIMEOUT_MS)
+    assert len(uploads) == 2
+    # Gradio's drop handler resets its drag highlight; the shim re-dispatches
+    # through it (swallowing the drop left the border stuck).
+    expect(page.locator("#piece-input").first).not_to_have_class(
+        re.compile(r"\bborder_focus\b")
     )
+
+
+def test_drop_replaces_a_pasted_image(browser: Browser, app_url: str):
+    # A clipboard paste leaves the clipboard source active, which has no file
+    # input to feed; the replacement must still land from one drop.
+    first = next(c for c in load_singles() if c.piece == "grass_piece_4.jpg")
+    replacement = next(c for c in load_singles() if c.piece == "grass_piece_5.jpg")
+    context = browser.new_context(permissions=["clipboard-read", "clipboard-write"])
+    try:
+        page = context.new_page()
+        _open(page, app_url)
+        _open_settings(page)
+        page.get_by_label("Multipiece mode (batch)").uncheck()
+        photo = (PIECES / first.template_id / first.piece).read_bytes()
+        page.evaluate(
+            """async b64 => {
+              const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+              const bitmap = await createImageBitmap(
+                new Blob([bytes], {type: "image/jpeg"}));
+              const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+              canvas.getContext("2d").drawImage(bitmap, 0, 0);
+              const png = await canvas.convertToBlob({type: "image/png"});
+              await navigator.clipboard.write([new ClipboardItem({"image/png": png})]);
+            }""",
+            base64.b64encode(photo).decode(),
+        )
+        page.locator('#piece-input button[aria-label="Paste from clipboard"]').click()
+        location = page.locator("#location")
+        expect(location).to_have_text(_truth(first), timeout=SOLVE_TIMEOUT_MS)
+        expect(
+            page.get_by_role("button", name="🔍 Find piece location")
+        ).to_be_enabled()
+        expect(page.locator("#piece-input input[type=file]")).to_have_count(0)
+
+        _drop_upload(page, PIECES / replacement.template_id / replacement.piece)
+        expect(location).to_have_text(_truth(replacement), timeout=SOLVE_TIMEOUT_MS)
+    finally:
+        context.close()
 
 
 def test_heic_upload_previews_and_solves(
@@ -224,10 +278,26 @@ def test_multipiece_streams_every_piece(page: Page, app_url: str):
     expect(summary).to_contain_text(
         re.compile(rf"Solving \d+/{count} pieces"), timeout=SOLVE_TIMEOUT_MS
     )
+    confirmations_top = (
+        "document.querySelector('#pair-view').getBoundingClientRect().top + scrollY"
+    )
+    page.wait_for_function(
+        "document.querySelectorAll('#confirmation-piece-1').length > 0",
+        timeout=SOLVE_TIMEOUT_MS,
+    )
+    top_while_streaming = page.evaluate(confirmations_top)
     expect(summary).to_contain_text(
         f"Solved {count}/{count} pieces", timeout=SOLVE_TIMEOUT_MS
     )
     expect(page.locator("#location tbody tr")).to_have_count(count)
+    # The growing results table must not push the confirmations being
+    # reviewed down the page (it moved them ~1000 px on a 28-piece stream).
+    assert abs(page.evaluate(confirmations_top) - top_while_streaming) <= 1
+    # Piece numbers carry their outline colour.
+    r, g, b = PIECE_COLORS[0]
+    expect(page.locator("#location tbody tr strong").first).to_have_css(
+        "color", f"rgb({r}, {g}, {b})"
+    )
     expect(page.locator("#overview img")).to_be_visible()
     # Every solved piece keeps its own confirmation; streamed renders must not
     # replace the prior pieces with only the latest one.
@@ -269,6 +339,20 @@ def test_stream_locks_session_controls_until_done(page: Page, app_url: str):
     for control in locked:
         expect(control).to_be_disabled()
     expect(page.locator("#piece-input input[type=file]")).to_have_count(0)
+    # A file dragged over the locked upload is refused, not left to the
+    # browser (whose default for an unhandled file drop is to open the file,
+    # navigating away from the stream).
+    refused = page.evaluate(
+        """() => {
+          const data = new DataTransfer();
+          data.items.add(new File(["x"], "piece.jpg", {type: "image/jpeg"}));
+          const over = new DragEvent("dragover",
+            {bubbles: true, cancelable: true, dataTransfer: data});
+          document.querySelector("#piece-input").dispatchEvent(over);
+          return [over.defaultPrevented, data.dropEffect];
+        }"""
+    )
+    assert refused == [True, "none"]
     # Completed pieces are reviewable immediately; the rest of the batch keeps
     # solving while this piece's own candidate switcher remains live.
     page.wait_for_function(
@@ -287,6 +371,13 @@ def test_stream_locks_session_controls_until_done(page: Page, app_url: str):
     expect(summary).to_contain_text(
         f"Solved {count}/{count} pieces", timeout=SOLVE_TIMEOUT_MS
     )
+    # The mid-stream choice reaches the session-wide views: piece 1's table
+    # row names the candidate its confirmation now shows.
+    details = first_piece.inner_text()
+    row, col = re.search(r"Grid position: row (\d+), col (\d+)", details).groups()
+    cells = page.locator("#location tbody tr").first.locator("td")
+    expect(cells.nth(1)).to_have_text(row)
+    expect(cells.nth(2)).to_have_text(col)
     for control in locked:
         expect(control).to_be_enabled()
     expect(page.locator("#pair-view button:disabled")).to_have_count(0)

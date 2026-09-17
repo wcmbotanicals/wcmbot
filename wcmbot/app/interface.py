@@ -21,42 +21,93 @@ from .state import SolveSession
 
 MULTIPIECE_DEFAULT = True
 SHOW_GRID_DEFAULT = True
+# Batch results table height (px). Fixed in batch mode: the table sits above
+# the confirmations (on phones too, once the columns stack), so a table
+# growing a row per solved piece pushed every confirmation — and its Prev/Next
+# buttons — ~1000 px down the page during a 28-piece stream while the user was
+# reviewing it (measured). A fixed box scrolls instead.
+LOCATION_TABLE_HEIGHT_PX = 320
+# Idle expiry of a solve's server-side results, measured from the last State
+# write (streams write every yield; candidate clicks re-write via a follow-up).
 SESSION_TTL_SECONDS = 15 * 60
-CACHE_DELETE_INTERVAL_SECONDS = 5 * 60
-CACHE_MAX_AGE_SECONDS = 15 * 60
+# Server-side sessions kept, least-recently-used first out. Every page load
+# creates one, and eviction drops the session's gr.render event handlers too:
+# at the old cap of 16, the 17th visitor's page load made an earlier visitor's
+# candidate buttons fail outright (reproduced). An idle session measured
+# ~110 KB, so this bounds idle sessions at ~220 MB; solve results themselves
+# are freed by SESSION_TTL_SECONDS, not by eviction.
+STATE_SESSION_CAPACITY = 2000
 SOLVE_CONCURRENCY_ID = "public-solve"
 SOLVE_TIME_LIMIT_SECONDS = 180
-QUEUE_MAX_SIZE = 3
+# Gradio's max_size counts EVERY waiting event across all lanes — page-load
+# ads, lock steps, confirmation re-renders, candidate clicks — not just solves;
+# at 3, users queued behind one long batch made new visitors' page loads and
+# the running user's own updates fail with "Queue is full". Size = waiting
+# solves + headroom for those light events.
+QUEUE_MAX_SIZE = 16
+CACHE_DELETE_INTERVAL_SECONDS = 5 * 60
+# A queued upload must outlive its worst-case wait, or the cache sweep deletes
+# the photo before its solve reads it.
+CACHE_MAX_AGE_SECONDS = 60 * 60
 
 assert QUEUE_MAX_SIZE * SOLVE_TIME_LIMIT_SECONDS < CACHE_MAX_AGE_SECONDS
 
-# Gradio 6.27 clears a populated Image before it reads a replacement drop, with
-# a render-tick await between those operations. Some browsers invalidate the
-# native DataTransfer during that await: the first drop only clears the old
-# image and the user must drop again. Capture the File objects synchronously,
-# then drive Gradio's own clear + hidden uploader from that single drop.
-REPLACEMENT_DROP_JS = r"""() => {
-  if (window.__wcmbotReplacementDropInstalled) return;
-  window.__wcmbotReplacementDropInstalled = true;
+# Client-side drop handling, installed once per page:
+#
+# 1. Replacement drop. Gradio 6.27 clears a populated Image and awaits a render
+#    tick before it reads the drop's files; Chromium has invalidated the native
+#    DataTransfer by then, so the first drop only cleared the old image (the
+#    browser test fails without this shim). Save the File objects
+#    synchronously, re-dispatch the drop WITHOUT files through Gradio's own
+#    handler — it clears the preview, selects the upload source (a pasted
+#    image leaves the clipboard source active, which has no file input) and
+#    resets its drag highlight (swallowing the drop left the border stuck),
+#    then finds nothing to read — and feed the saved files to Gradio's hidden
+#    uploader. Gradio recreates that input when the preview clears, so it is
+#    looked up only after the re-render. If a future Gradio renames these
+#    selectors the shim goes inert and the browser test fails.
+# 2. File-drop guard. A file dropped where no upload zone accepts it (anywhere
+#    off the upload box, or on the upload while a stream holds it locked) made
+#    the browser open the file, navigating away from the results. Upload zones
+#    cancel their own dragover and stop its propagation, so only unhandled
+#    file drags reach these document listeners.
+DROP_HANDLING_JS = r"""() => {
+  if (window.__wcmbotDropHandlingInstalled) return;
+  window.__wcmbotDropHandlingInstalled = true;
+  const carriesFiles = event =>
+    Array.from(event.dataTransfer?.types ?? []).includes("Files");
+
   document.addEventListener("drop", event => {
     if (!(event.target instanceof Element)) return;
     const root = event.target.closest("#piece-input");
     const files = event.dataTransfer?.files;
-    const clear = root?.querySelector('button[aria-label="Remove Image"]');
-    if (!root || !clear || !files?.length) return;
+    // A file-less drop is not a replacement (and includes our re-dispatch).
+    if (!root || !files?.length) return;
+    if (!root.querySelector('button[aria-label="Remove Image"]')) return;
 
     const saved = new DataTransfer();
     for (const file of files) saved.items.add(file);
     event.preventDefault();
     event.stopImmediatePropagation();
-    clear.click();
+    event.target.dispatchEvent(
+      new DragEvent("drop", {bubbles: true, cancelable: true})
+    );
     setTimeout(() => {
-      const input = document.querySelector('#piece-input input[type="file"]');
+      const input = root.querySelector('input[type="file"]');
       if (!input) return;
       input.files = saved.files;
       input.dispatchEvent(new Event("change", {bubbles: true}));
     }, 0);
   }, true);
+
+  document.addEventListener("dragover", event => {
+    if (event.defaultPrevented || !carriesFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "none";
+  });
+  document.addEventListener("drop", event => {
+    if (!event.defaultPrevented && carriesFiles(event)) event.preventDefault();
+  });
 }"""
 
 
@@ -78,7 +129,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
         # Random advertisement banner per session (key feature).
         ad_banner = gr.HTML()
         demo.load(fn=ads.random_ad, outputs=[ad_banner], api_visibility="private")
-        demo.load(fn=None, js=REPLACEMENT_DROP_JS, api_visibility="private")
+        demo.load(fn=None, js=DROP_HANDLING_JS, api_visibility="private")
 
         session = gr.State(None, time_to_live=SESSION_TTL_SECONDS)
 
@@ -147,7 +198,11 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
 
             with gr.Column(scale=1):
                 gr.Markdown("### Inferred placement")
-                location_md = gr.Markdown(views.PROMPT_UPLOAD, elem_id="location")
+                location_md = gr.Markdown(
+                    views.PROMPT_UPLOAD,
+                    height=LOCATION_TABLE_HEIGHT_PX if MULTIPIECE_DEFAULT else None,
+                    elem_id="location",
+                )
                 summary_md = gr.Markdown(views.PROMPT_DETAILS, elem_id="summary")
                 gr.Markdown("### Template")
                 template_img = gr.Image(
@@ -157,6 +212,16 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                     show_label=False,  # the default "Image" chip covers labels
                     elem_id="template-view",
                 )
+
+        def _cycle_candidate(piece_index: int, step: int, *inputs) -> list:
+            values = callbacks.cycle_candidate(runtime, piece_index, step, *inputs)
+            return [gr.update() if value is None else value for value in values]
+
+        def _touch_session(current: SolveSession | None):
+            # Re-write the CURRENT session (read by this step, not the click's
+            # possibly older snapshot): refreshes its idle expiry; the same
+            # object hashes equal, so the confirmations do not re-render.
+            return gr.update() if current is None else current
 
         with gr.Column(elem_id="pair-view"):
             gr.Markdown("### Placement confirmations (piece vs matched region)")
@@ -200,33 +265,41 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                             continue
                         with gr.Row(key=(*piece_key, "controls")):
                             for label, step in (("◀ Prev", -1), ("Next ▶", 1)):
+                                # Default size: "sm" rendered 26 px tall, a
+                                # poor touch target on phones.
                                 candidate_button = gr.Button(
                                     label,
-                                    size="sm",
                                     key=(*piece_key, "button", step),
                                 )
+                                candidate_outputs = [
+                                    location_md,
+                                    summary_md,
+                                    template_img,
+                                    piece_image,
+                                    piece_details,
+                                ]
+                                assert (
+                                    len(candidate_outputs)
+                                    == callbacks.CANDIDATE_OUTPUT_FIELDS
+                                )
                                 candidate_button.click(
-                                    fn=partial(
-                                        callbacks.cycle_candidate,
-                                        runtime,
-                                        piece.index,
-                                        step,
-                                    ),
+                                    fn=partial(_cycle_candidate, piece.index, step),
                                     inputs=[
                                         session,
                                         template_dd,
                                         rotation_dd,
                                         show_grid_cb,
                                     ],
-                                    outputs=[
-                                        location_md,
-                                        summary_md,
-                                        template_img,
-                                        piece_image,
-                                        piece_details,
-                                    ],
+                                    outputs=candidate_outputs,
                                     api_visibility="private",
                                     key=(*piece_key, "click", step),
+                                ).then(
+                                    fn=_touch_session,
+                                    inputs=session,
+                                    outputs=session,
+                                    queue=False,
+                                    api_visibility="private",
+                                    key=(*piece_key, "touch", step),
                                 )
 
         diag_row = gr.Row(visible=False, elem_id="diagnostics")
@@ -281,6 +354,8 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
         #   measured);
         # - a HEIC upload is swapped for a JPEG copy before the solve (browsers
         #   other than Safari cannot preview HEIC); a no-op for anything else;
+        # - the unlock step also redraws the session-wide views from the final
+        #   session: candidate clicks leave those to the stream while it runs;
         # - the unlock hangs off `.failure` as well as `.then` — Gradio 6 skips
         #   `.then` after a failed step, which otherwise left every control
         #   disabled until a page reload. An upload Gradio's image
@@ -297,6 +372,12 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
 
         def _end_stream() -> list:
             return [gr.update(interactive=True) for _ in stream_locked]
+
+        def _finish_stream(current_session, *frame) -> list:
+            return [
+                *_end_stream(),
+                *callbacks.global_views(runtime, current_session, *frame),
+            ]
 
         def _displayable_upload(piece_path: str | None):
             jpeg = callbacks.browser_displayable_upload(piece_path)
@@ -342,8 +423,9 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                 time_limit=SOLVE_TIME_LIMIT_SECONDS,
             )
             solving.then(
-                fn=_end_stream,
-                outputs=stream_locked,
+                fn=_finish_stream,
+                inputs=[session, template_dd, rotation_dd, show_grid_cb],
+                outputs=[*stream_locked, location_md, summary_md, template_img],
                 queue=False,
                 api_visibility="private",
             )
@@ -394,9 +476,13 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
             api_visibility="private",
         )
         multipiece_cb.change(
-            fn=lambda on: (gr.update(visible=on), gr.update(visible=on)),
+            fn=lambda on: (
+                gr.update(visible=on),
+                gr.update(visible=on),
+                gr.update(height=LOCATION_TABLE_HEIGHT_PX if on else None),
+            ),
             inputs=[multipiece_cb],
-            outputs=[overview_header, overview_img],
+            outputs=[overview_header, overview_img, location_md],
             api_visibility="private",
         )
         diag_cb.change(

@@ -59,6 +59,10 @@ def piece_color(index: int) -> tuple[int, int, int]:
 
 PROMPT_UPLOAD = "Upload a puzzle piece photo to infer its position."
 PROMPT_DETAILS = "Run the matcher to view match details."
+# A candidate control outlived its server-side session (idle expiry).
+PROMPT_EXPIRED = (
+    "**This result has expired.** Run the matcher again to review candidates."
+)
 
 
 def template_view(
@@ -102,7 +106,9 @@ def location_markdown(session: SolveSession | None) -> str:
     lines = ["| Piece | Row | Col | Rot |", "|-------|-----|-----|-----|"]
     for piece in session.pieces:
         r, g, b = piece_color(piece.index)
-        num = f'<span style="color: rgb({r}, {g}, {b})">**{piece.index}**</span>'
+        # Style the <strong> itself: the theme colours <strong>, so a colour
+        # inherited from a wrapping <span> never shows.
+        num = f'<strong style="color: rgb({r}, {g}, {b})">{piece.index}</strong>'
         if piece.error:
             lines.append(f"| {num} | Error | Error | - |")
         elif piece.match is None:
@@ -145,36 +151,47 @@ def summary_markdown(session: SolveSession | None) -> str:
     return "\n\n".join(lines) if lines else PROMPT_UPLOAD
 
 
-def ensure_pair(piece: PieceSolve) -> np.ndarray | None:
-    """The cached placement pair for a piece's current candidate, rendered on
-    first use (and re-rendered after ``cycle`` clears it)."""
-    if piece.pair_rgb is None and piece.payload is not None:
-        piece.pair_rgb = render_placement_pair(piece.payload, piece.match_index)
-    return piece.pair_rgb
+def ensure_pair(piece: PieceSolve, match_index: int | None = None) -> np.ndarray | None:
+    """The placement pair for candidate ``match_index`` (default: the one
+    currently selected), rendered on first use and cached with its index."""
+    if piece.payload is None or not piece.payload.matches:
+        return None
+    idx = piece.payload.clamp_index(
+        piece.match_index if match_index is None else match_index
+    )
+    cached = piece.pair_cache  # one read: a consistent (index, pixels) pair
+    if cached is not None and cached[0] == idx:
+        return cached[1]
+    pair = render_placement_pair(piece.payload, idx)
+    piece.pair_cache = (idx, pair)
+    return pair
 
 
 def piece_confirmation_view(piece: PieceSolve) -> np.ndarray | None:
-    """One labeled placement confirmation for a solved piece."""
-    pair = ensure_pair(piece)
-    if pair is None or piece.match is None or piece.payload is None:
+    """One labeled placement confirmation for a solved piece. The candidate
+    index is read once, so pixels and header always describe the same
+    candidate even while a concurrent click cycles it."""
+    if piece.payload is None or not piece.payload.matches:
         return None
-    m = piece.match
+    idx = piece.payload.clamp_index(piece.match_index)
+    pair = ensure_pair(piece, idx)
+    m = piece.payload.matches[idx]
     header = (
         f"Piece {piece.index} — row {m.row}, col {m.col}, rot {m.rot}°"
-        f" (candidate {piece.match_index + 1}/{len(piece.payload.matches)})"
+        f" (candidate {idx + 1}/{len(piece.payload.matches)})"
     )
     return label_image(pair, header)
 
 
 def piece_confirmation_markdown(piece: PieceSolve) -> str:
     """Candidate position and score shown beside that piece's controls."""
-    if piece.payload is None or piece.match is None:
+    if piece.payload is None or not piece.payload.matches:
         return f"**Piece {piece.index}:** no match"
-    count = len(piece.payload.matches)
+    idx = piece.payload.clamp_index(piece.match_index)  # read once (see above)
     return (
         f"**Piece {piece.index} candidates: "
-        f"{piece.match_index + 1}/{count}**\n\n"
-        f"{format_match_summary(piece.payload, piece.match_index)}"
+        f"{idx + 1}/{len(piece.payload.matches)}**\n\n"
+        f"{format_match_summary(piece.payload, idx)}"
     )
 
 

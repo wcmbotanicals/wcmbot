@@ -53,11 +53,16 @@ def test_piece_fixtures_are_exactly_the_regression_corpus():
         f"media/pieces/{multipiece['template_id']}/{name}"
         for name in multipiece["grids"]
     )
-    actual = {
-        path.relative_to(ROOT).as_posix()
-        for path in (ROOT / "media" / "pieces").rglob("*")
-        if path.is_file()
-    }
+    # Tracked files, not the working tree: untracked OS debris (.DS_Store)
+    # is neither shipped nor part of the corpus.
+    tracked = subprocess.run(
+        ["git", "ls-files", "-z", "media/pieces"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    actual = {path for path in tracked.split("\0") if path}
     assert actual == expected
 
 
@@ -100,6 +105,15 @@ def test_hf_sync_does_not_execute_network_installer_with_secret_scope():
     assert "raw.githubusercontent.com" not in workflow
     assert workflow.count("HF_TOKEN:") == 1
     assert workflow.index("HF_TOKEN:") > workflow.index("Push to Hugging Face Space")
+
+
+def test_hf_sync_stores_binary_media_through_xet():
+    # The Hub rejects binary files pushed as plain Git blobs ("Your push was
+    # rejected because it contains binary files"), whatever their size; a
+    # Wave-5 rewrite dropped git-xet and would have failed the next release.
+    workflow = (ROOT / ".github" / "workflows" / "hfsync.yml").read_text()
+    assert "hf upload" in workflow
+    assert "git push" not in workflow
 
 
 def test_wheel_contains_runtime_media(tmp_path):

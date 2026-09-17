@@ -337,8 +337,8 @@ def test_prepare_template_rotates_calibration():
     at0 = prepare_template(template_bgr, cfg)
     assert (at0.grid.origin_x, at0.grid.origin_y) == pytest.approx((9.25, 4.74))
     at180 = prepare_template(template_bgr, cfg, rotation=180)
-    assert at180.grid.origin_x == pytest.approx(1620 * (1 - 0.9917) - 9.25 - 1)
-    assert at180.grid.origin_y == pytest.approx(1260 * (1 - 0.995) - 4.74 - 1)
+    assert at180.grid.origin_x == pytest.approx(1620 * (1 - 0.9917) - 9.25)
+    assert at180.grid.origin_y == pytest.approx(1260 * (1 - 0.995) - 4.74)
 
 
 def test_find_piece_rejects_mismatched_prepare_cfg():

@@ -17,7 +17,7 @@ candidates, score = correlation + ``cfg.grid_weight`` × centre-proximity,
 snapped to the cell the piece core lands in. Wave-2 verdicts on the deleted
 alternatives (measured — do not re-litigate without new evidence):
 
-  - D1 ``cells`` (maze only cell-centred positions): 4/20 singles — the
+  - D1 ``cells`` (sample only cell-centred positions): 4/20 singles — the
     true peak sits a few px off the registered centre, so exact sampling
     misses it.
   - D2 ``cell_window`` (per-cell windowed argmax + residual penalty): 19/20

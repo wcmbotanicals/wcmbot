@@ -62,15 +62,33 @@ def _session(multipiece: bool = False, n_pieces: int = 1) -> SolveSession:
 
 
 # ------------------------------------------------------------------ state --- #
-def test_piece_cycle_wraps_and_clears_pair_cache():
+def test_piece_cycle_wraps_and_pair_cache_is_keyed_by_candidate():
     piece = PieceSolve(index=1, payload=_payload(n_matches=3))
-    assert views.ensure_pair(piece) is not None
-    assert piece.pair_rgb is not None
+    first = views.ensure_pair(piece)
+    assert first is not None and piece.pair_cache[0] == 0
+    assert views.ensure_pair(piece) is first  # cached
     piece.cycle(-1)
     assert piece.match_index == 2  # wraps backwards
-    assert piece.pair_rgb is None  # cache invalidated
+    assert views.ensure_pair(piece) is not first  # a different candidate
+    assert piece.pair_cache[0] == 2
     piece.cycle(1)
     assert piece.match_index == 0
+
+
+def test_confirmation_never_serves_another_candidates_pixels():
+    # A render racing a candidate change can leave the cache holding a
+    # different candidate than the one selected; the view must re-render the
+    # selected one, and its header must name that same candidate.
+    payload = _payload(n_matches=3)
+    payload.matches[2] = _match(score=0.5, rot=180, tl=(40, 40), br=(70, 70))
+    piece = PieceSolve(index=1, payload=payload, match_index=2)
+    stale = views.render_placement_pair(payload, 0)
+    piece.pair_cache = (0, stale)
+    shown = views.piece_confirmation_view(piece)
+    expected = views.render_placement_pair(payload, 2)
+    assert np.array_equal(shown[-expected.shape[0] :], expected)
+    assert piece.pair_cache[0] == 2
+    assert "candidates: 3/3" in views.piece_confirmation_markdown(piece)
 
 
 def test_failed_piece_has_no_match_and_no_pair():
@@ -96,6 +114,9 @@ def test_location_markdown_states():
     assert "**Row:** 3" in single and "**Col:** 5" in single and "90°" in single
     table = views.location_markdown(_session(multipiece=True, n_pieces=2))
     assert table.count("| 3 | 5 | 90° |") == 2
+    # The colour sits on the <strong> (the theme colours <strong> itself).
+    r, g, b = views.piece_color(1)
+    assert f'<strong style="color: rgb({r}, {g}, {b})">1</strong>' in table
     errored = _session()
     errored.pieces[0] = PieceSolve(index=1, payload=None, error="boom")
     assert "boom" in views.location_markdown(errored)
@@ -127,15 +148,15 @@ def test_piece_confirmation_view_renders_requested_piece_only():
     session.pieces.append(PieceSolve(index=3, payload=None, error="boom"))
     shown = views.piece_confirmation_view(session.pieces[1])
     assert shown is not None
-    assert session.pieces[0].pair_rgb is None
-    assert session.pieces[1].pair_rgb is not None
+    assert session.pieces[0].pair_cache is None
+    assert session.pieces[1].pair_cache is not None
 
 
 def test_every_solved_piece_remains_available_for_confirmation():
     session = _session(multipiece=True, n_pieces=55)
     assert [piece.index for piece in session.solved_pieces] == list(range(1, 56))
     views.ensure_pair(session.pieces[0])
-    assert session.pieces[0].pair_rgb is not None
+    assert session.pieces[0].pair_cache is not None
 
 
 def test_diagnostics_only_in_single_mode():
@@ -209,7 +230,9 @@ def test_upload_limits_are_checked_before_decode(tmp_path, monkeypatch):
         callbacks.validate_upload(str(upload))
 
 
-def test_heif_transcode_is_bounded_to_working_resolution(tmp_path, monkeypatch):
+def test_heif_transcode_keeps_full_resolution(tmp_path, monkeypatch):
+    # The JPEG copy replaces the upload for the solve too; multipiece crops
+    # are cut from it, so it must not be downscaled to the working resolution.
     upload = tmp_path / "piece.heic"
     upload.write_bytes(b"fake")
     monkeypatch.setattr(callbacks, "validate_upload", lambda _path: None)
@@ -221,7 +244,7 @@ def test_heif_transcode_is_bounded_to_working_resolution(tmp_path, monkeypatch):
     )
     jpeg = callbacks.browser_displayable_upload(str(upload))
     decoded = cv2.imread(jpeg)
-    assert decoded.shape[0] * decoded.shape[1] <= callbacks.TRANSCODE_MAX_PIXELS
+    assert decoded.shape == (2500, 3000, 3)
 
 
 def test_runtime_prepared_is_cached(runtime):
@@ -260,12 +283,37 @@ def test_solve_without_upload_yields_blank(runtime):
 def test_cycle_candidate_updates_shared_piece_without_replacing_session(runtime):
     session = _session()
     out = callbacks.cycle_candidate(runtime, 1, 1, session, "grass_puzzle", 0, False)
-    assert len(out) == 5
+    assert len(out) == callbacks.CANDIDATE_OUTPUT_FIELDS
     assert session.pieces[0].match_index == 1
     assert "Row:** 3" in out[0]
     assert "Match #2 / 3" in out[1]
-    assert out[3] is not None
+    assert out[2] is not None and out[3] is not None
     assert "candidates: 2/3" in out[4]
+
+
+def test_cycle_candidate_leaves_session_views_to_a_running_stream(runtime):
+    # The click's session may be a stale snapshot: rendering the table/
+    # summary/template from it could land after the stream's final yield
+    # (a stuck "Solving"), so mid-stream only the piece's own views change.
+    session = _session(multipiece=True, n_pieces=2)
+    session.done = False
+    out = callbacks.cycle_candidate(runtime, 2, 1, session, "grass_puzzle", 0, True)
+    assert out[:3] == (None, None, None)
+    assert session.pieces[1].match_index == 1  # the stream's next yield shows it
+    assert out[3] is not None and "candidates: 2/3" in out[4]
+
+
+def test_cycle_candidate_reports_an_expired_session(runtime):
+    out = callbacks.cycle_candidate(runtime, 1, 1, None, "grass_puzzle", 0, True)
+    assert out == (None, views.PROMPT_EXPIRED, None, None, views.PROMPT_EXPIRED)
+
+
+def test_global_views_match_render_outputs(runtime):
+    session = _session(multipiece=True, n_pieces=2)
+    full = callbacks.render_outputs(runtime, session, "grass_puzzle", 0, True)
+    views_only = callbacks.global_views(runtime, session, "grass_puzzle", 0, True)
+    assert full[1:3] == views_only[:2]
+    assert np.array_equal(full[3], views_only[2])
 
 
 def test_public_batch_limit_stops_before_solving(runtime, tmp_path, monkeypatch):
@@ -308,12 +356,13 @@ def test_failed_stream_is_finalized_with_public_retry_guidance(runtime):
 def test_build_interface_constructs():
     import gradio as gr
 
+    from wcmbot.app import interface
     from wcmbot.app.interface import build_interface
 
     demo = build_interface(AppRuntime(registry=load_template_registry()))
     assert isinstance(demo, gr.Blocks)
     assert demo.api_open is False
-    assert demo.delete_cache == (300, 900)
+    assert demo.delete_cache == (300, interface.CACHE_MAX_AGE_SECONDS)
     assert all(fn.api_visibility != "public" for fn in demo.fns.values())
     states = [block for block in demo.blocks.values() if isinstance(block, gr.State)]
     assert len(states) == 1 and states[0].time_to_live == 900
@@ -329,8 +378,11 @@ def test_build_interface_constructs():
         fn.concurrency_id == "public-solve" and fn.concurrency_limit == 1
         for fn in solve_fns
     )
-    assert demo._queue.max_size == 3
-    assert 3 * 180 < demo.delete_cache[1]
+    # max_size counts every waiting event (ads, renders, clicks), not only
+    # solves — 3 starved page loads behind queued solves.
+    assert demo._queue.max_size == interface.QUEUE_MAX_SIZE >= 16
+    # A queued upload must outlive its worst-case wait in the cache.
+    assert interface.QUEUE_MAX_SIZE * 180 < demo.delete_cache[1]
 
 
 def test_launch_kwargs_bound_public_resources():
@@ -339,5 +391,7 @@ def test_launch_kwargs_bound_public_resources():
     kwargs = launch_kwargs(build_arg_parser().parse_args([]))
     assert kwargs["max_file_size"] == callbacks.MAX_UPLOAD_BYTES
     assert kwargs["max_threads"] == 4
-    assert kwargs["state_session_capacity"] == 16
+    # LRU eviction drops a session's gr.render handlers (candidate buttons
+    # failed after 17 page loads at the old cap of 16).
+    assert kwargs["state_session_capacity"] >= 1000
     assert kwargs["show_error"] is False
