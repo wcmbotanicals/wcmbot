@@ -53,6 +53,13 @@ jobs:
             "__version__ = get_versions()['version']" \
             > wcmbot/_version.py
 
+          # The upload REPLACES the Space's .gitattributes with this one. The
+          # Hub stores the media binaries as LFS/Xet pointers, and the Space's
+          # checkout only materializes paths tracked with filter=lfs — without
+          # this rule every template/piece image arrives as a pointer file
+          # (v0.10.0 crashed at startup loading grass_puzzle.png).
+          printf '%s\n' 'media/** filter=lfs diff=lfs merge=lfs -text' >> .gitattributes
+
       # The Hub rejects binary files (the template/piece images) pushed as
       # plain Git blobs, whatever their size. The hf CLI stores them through
       # Xet (hf-xet is a dependency of huggingface_hub on this runner), from
@@ -69,7 +76,8 @@ jobs:
         run: |
           set -euo pipefail
           # --delete "*" removes remote files absent from this snapshot (the
-          # old force-push semantics); the Hub always keeps .gitattributes.
+          # old force-push semantics). The Hub never deletes .gitattributes,
+          # but the snapshot's copy (with its LFS rule, above) replaces it.
           hf upload "$HF_REPO" "${RUNNER_TEMP}/hf-clean" . \
             --repo-type space \
             --delete "*" \

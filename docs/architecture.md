@@ -225,7 +225,9 @@ file input, the clipboard source).
   equal the locked gradio. Pushing a `v*` tag runs `hfsync.yml`: `hf upload
   --delete "*"` of a cleaned snapshot with a pinned `_version.py` — binaries
   must go through Xet (the Hub rejects binary files pushed as plain Git
-  blobs). The token is scoped to the upload step only.
+  blobs), and the snapshot's `.gitattributes` — which replaces the Space's —
+  must track `media/**` with `filter=lfs`, or the Space checks the images out
+  as pointer files. The token is scoped to the upload step only.
 - **CI** (`test.yml`, on PRs to `main`, pushes to `main`, dispatch): `test`
   (uv lock + dev extra; ruff format/lint; full pytest incl. Playwright and the
   live gate) and `core-deps` (the Space install reproduced: Python 3.12,
