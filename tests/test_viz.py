@@ -3,6 +3,8 @@ shape/effect checks."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -27,6 +29,7 @@ from wcmbot.viz import (
     render_placement_pair,
     render_primary_views,
     rotate_masked_piece,
+    rotate_photo,
     stack_images_horizontal,
     stack_images_vertical,
     text_extent,
@@ -263,6 +266,27 @@ def test_label_image_prepends_strip():
 def test_render_placement_pair_height():
     pair = render_placement_pair(_payload(), 0)
     assert pair.shape[0] == PAIR_TILE_HEIGHT
+
+
+def test_rotate_photo_turns_clockwise_onto_a_grown_canvas():
+    photo = np.zeros((20, 40, 3), np.uint8)
+    photo[:, :20] = 255  # left half white
+    quarter = rotate_photo(photo, 90.0)
+    # rotate_expand_matrix may round the canvas up by a pixel.
+    assert quarter.shape[0] == 40 and quarter.shape[1] in (20, 21)
+    assert quarter[:18].mean() > 200 > 50 > quarter[22:].mean()  # left -> top
+    tilted = rotate_photo(photo, 30.0)
+    assert tilted.shape[0] > 20 and tilted.shape[1] > 40  # nothing clipped
+
+
+def test_render_placement_pair_survey_accepts_any_angle():
+    quad = np.array([[40, 30], [80, 50], [70, 70], [30, 50]], np.int32)
+    match = _match(rot=0, angle_deg=27.0, contours=[quad], tl=(30, 30), br=(80, 70))
+    payload = replace(_payload(), kind="survey", gsd_m_per_px=0.1, matches=[match])
+    assert render_placement_pair(payload, 0).shape[0] == PAIR_TILE_HEIGHT
+    # The jigsaw path only knows quarter turns, so survey payloads must not use it.
+    with pytest.raises(ValueError):
+        rotate_masked_piece(payload.piece_rgb, payload.piece_mask, 27)
 
 
 def test_render_primary_views_keys_and_effects():

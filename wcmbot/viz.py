@@ -35,7 +35,7 @@ import cv2
 import numpy as np
 
 from .geometry import GridRegistration
-from .imaging import bgr_to_rgb, resize, rotate_quadrant
+from .imaging import bgr_to_rgb, resize, rotate_expand_matrix, rotate_quadrant
 from .payload import Match, MatchPayload, MultipieceRegion
 
 # --- presentation constants (named, single-sourced; not MatcherConfig) ------ #
@@ -501,6 +501,22 @@ def rotate_masked_piece(
 # --------------------------------------------------------------------------- #
 # multipiece overview + stacking
 # --------------------------------------------------------------------------- #
+def rotate_photo(
+    photo_rgb: np.ndarray, angle_deg: float, *, background: int = PIECE_BG_GRAY
+) -> np.ndarray:
+    """A survey photo turned clockwise by ``angle_deg`` onto the map's orientation, on a
+    neutral backdrop (the survey half of the placement-confirmation pair)."""
+    matrix, (nw, nh) = rotate_expand_matrix(photo_rgb.shape[:2], angle_deg)
+    return cv2.warpAffine(
+        photo_rgb,
+        matrix,
+        (nw, nh),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(background, background, background),
+    )
+
+
 def build_multipiece_overview(
     grid_bgr: np.ndarray, regions: list[MultipieceRegion]
 ) -> np.ndarray:
@@ -642,9 +658,12 @@ def render_placement_pair(payload: MatchPayload, match_index: int) -> np.ndarray
     app's streamed multipiece view can (re)build one piece's pair without
     paying for a full-template copy."""
     match = payload.matches[payload.clamp_index(match_index)]
-    piece_rotated = rotate_masked_piece(
-        payload.piece_rgb, payload.piece_mask, match.rot
-    )
+    if payload.kind == "survey":
+        piece_rotated = rotate_photo(payload.piece_rgb, match.angle_deg or 0.0)
+    else:
+        piece_rotated = rotate_masked_piece(
+            payload.piece_rgb, payload.piece_mask, match.rot
+        )
     region_zoom = match_region_zoom(payload.template_rgb, match)
     return stack_images_horizontal(
         [piece_rotated, region_zoom], height=PAIR_TILE_HEIGHT

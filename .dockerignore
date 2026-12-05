@@ -16,6 +16,12 @@
 !media/templates/templates.json
 !media/templates/grass_puzzle.png
 !media/templates/maze_puzzle.png
+!media/templates/santa_farm.png
+!media/surveys/
+!media/surveys/santa_farm/
+!media/surveys/santa_farm/drone_photo_1.jpg
+!media/surveys/santa_farm/drone_photo_2.jpg
+!media/surveys/santa_farm/drone_photo_3.jpg
 
 # Never bake host interpreter artefacts back into the read-only app tree.
 **/__pycache__/

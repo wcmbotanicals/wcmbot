@@ -41,6 +41,10 @@ class Match:
     row: int
     col: int
     contours: list[np.ndarray] = field(default_factory=list)
+    # Survey matches only: the photo's rotation onto the map in degrees clockwise (any
+    # angle; ``rot`` then holds the nearest cardinal, so quarter-turn consumers stay
+    # valid).
+    angle_deg: float | None = None
 
 
 @dataclass(slots=True)
@@ -65,6 +69,11 @@ class MatchPayload:
     tabs_x: int
     tabs_y: int
     deskew_deg: float = 0.0
+    # "jigsaw" (a piece on a puzzle template) or "survey" (a photo on an overhead map;
+    # see ``wcmbot.survey``). Survey payloads carry the map's ground resolution for
+    # metric output.
+    kind: str = "jigsaw"
+    gsd_m_per_px: float | None = None
 
     def clamp_index(self, match_index: int) -> int:
         """``match_index`` clamped into ``matches``' range — THE index-clamping
@@ -149,6 +158,8 @@ def format_match_summary(payload: MatchPayload, match_index: int) -> str:
         return "No matches available."
     idx = payload.clamp_index(match_index)
     match = payload.matches[idx]
+    if payload.kind == "survey":
+        return _format_survey_summary(payload, idx)
     lines = [
         f"Match #{idx + 1} / {len(payload.matches)}",
         f"Score: {match.score:.3f} | Rotation: {match.rot}° | Scale: {match.scale:.4f}",
@@ -157,4 +168,41 @@ def format_match_summary(payload: MatchPayload, match_index: int) -> str:
     ]
     if abs(payload.deskew_deg) >= 0.1:
         lines.append(f"Deskew: {payload.deskew_deg:+.1f}°")
+    return "  \n".join(lines)
+
+
+def survey_position_m(
+    payload: MatchPayload, match: Match
+) -> tuple[float, float] | None:
+    """A survey match's centre in metres from the map's top-left corner.
+
+    None when the payload carries no ground resolution."""
+    if payload.gsd_m_per_px is None:
+        return None
+    return (
+        match.center[0] * payload.gsd_m_per_px,
+        match.center[1] * payload.gsd_m_per_px,
+    )
+
+
+def _format_survey_summary(payload: MatchPayload, idx: int) -> str:
+    match = payload.matches[idx]
+    lines = [
+        f"Match #{idx + 1} / {len(payload.matches)}",
+        f"Score: {match.score:.3f} | Rotation: {match.angle_deg or 0:.0f}° | "
+        f"Scale: {match.scale:.3f}",
+    ]
+    pos = survey_position_m(payload, match)
+    px = f"(px {match.center[0]:.0f}, {match.center[1]:.0f})"
+    if pos is not None:
+        lines.append(f"Map position: x {pos[0]:.1f} m, y {pos[1]:.1f} m {px}")
+        # The photo at map scale is ``piece_field``; the match's scale stretches it.
+        ph, pw = payload.piece_field.shape[:2]
+        metres = match.scale * payload.gsd_m_per_px
+        lines.append(f"Footprint: {pw * metres:.1f} m x {ph * metres:.1f} m")
+    else:
+        lines.append(f"Map position: {px}")
+    if idx == 0 and len(payload.matches) > 1:
+        lead = match.score - payload.matches[1].score
+        lines.append(f"Lead over next candidate: {lead:.3f}")
     return "  \n".join(lines)

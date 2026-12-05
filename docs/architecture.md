@@ -87,6 +87,8 @@ Each concern has one owner; consumers never re-spell it.
 | Piece front end (cap → segment → normalize) | `pipeline.piece_front_end` |
 | Engine memoization (weak-keyed per template × cfg) | `matching.get_engine` |
 | Multipiece detect/crop; crop + solve | `multipiece.iter_region_crops`; `iter_multipiece_payloads` |
+| Survey photos (photo → footprint on a map; engine cache per template × `SurveyConfig`) | `survey.find_photo`, `survey.get_survey_engine` |
+| Template kinds and per-kind UI wording | `templates.TEMPLATE_KINDS`; `app.views.UI_COPY` |
 | Match index clamping | `MatchPayload.clamp_index` |
 | Drawn grids (app overlay and print export) | `viz.draw_grid_on_template` over `PreparedTemplate.grid` |
 | All overlay text | `viz.draw_text` (OpenCV 5 TrueType) |
@@ -95,10 +97,14 @@ Each concern has one owner; consumers never re-spell it.
 ### Key contracts
 
 - **`Match`**: `score, rot, scale, tl, br, center, row, col, contours`
-  (`row`/`col` 1-indexed).
+  (`row`/`col` 1-indexed), plus `angle_deg` for survey matches (any angle,
+  clockwise; `rot` then holds the nearest quarter turn and `contours` the
+  footprint quad).
 - **`MatchPayload`**: `template_rgb, template_field, piece_rgb, piece_mask,
-  piece_field, matches, tabs_x, tabs_y, deskew_deg`. Tabs are always present;
-  viz treats `*_field` as opaque.
+  piece_field, matches, tabs_x, tabs_y, deskew_deg, kind, gsd_m_per_px`. Tabs
+  are always present (0 for survey photos); viz treats `*_field` as opaque.
+  `kind` is `"jigsaw"` or `"survey"`; summaries, placement pairs and the app's
+  wording branch on it.
 - **`PreparedTemplate`**: `rgb, grid` (+ `.shape`, `prep_key`); immutable,
   identity semantics, weakref-able. `find_piece` raises if its cfg disagrees
   with the cfg the template was prepared with.
@@ -171,6 +177,7 @@ Don't re-open these without new evidence; recover deleted code from git.
 | Input cap | 6 MP | ≤ 2 MP breaks crowded-grid detection; 3–4 MP nudge `maze_piece_5` below the .02 margin rule; 37.5 MP uncapped: 2.3 s + 3.0 GiB vs 0.48 s + 0.4 GiB |
 | Speck floor | 0.25 × area-weighted median region | a frame-fraction floor detected zero pieces on a 112-piece photo |
 | Torch backend | parity-checked seam, not default | 2.5 s/piece on MPS vs 0.8 s OpenCV CPU |
+| Survey matching | local normalisation (σ 0.8 m) + masked CCOEFF, full-circle coarse sweep + 1° refine: 36/36 synthetic farm photos within 0.5 m | SIFT + MAGSAC on the photo resized to map scale (too few keypoints on round crowns, repeated rows); σ 0.5 m 27/36 vs 30/36 coarse-only |
 
 Also measured and not helpful for the maze singles: high-pass fields, colour
 CCORR, a 2× field, masked matchTemplate, core-only masks.
@@ -184,7 +191,12 @@ CCORR, a 2× field, masked matchTemplate, core-only masks.
 - `callbacks.py`: streamed solves with a per-piece error boundary, fixed
   output contracts (`OUTPUT_FIELDS`, `CANDIDATE_OUTPUT_FIELDS`).
 - `interface.py`: layout, `gr.render` candidate controls, event wiring, public
-  resource bounds, the drop shim. `main.py`: `--accessible`, `--gpu`.
+  resource bounds, the drop shim. `main.py`: `--accessible`, `--gpu`,
+  `--templates` (a registry subset; the picker hides when one template is
+  left). Changing the template to another kind relabels the upload, button and
+  headings (`views.UI_COPY`) and shows or hides the jigsaw-only controls and
+  each survey template's examples. An example click feeds the same locked
+  solve chain as an upload.
 
 **Concurrency model (a running solve owns its session).** Gradio cancellation
 is cooperative: a cancelled stream still delivers its in-flight yield. So a
@@ -236,8 +248,11 @@ file input, the clipboard source).
   tripwire.
 - **Docker**: CPU image, non-root user over a root-owned app tree, strict
   allow-list `.dockerignore`.
-- **Wheels** carry the four runtime media assets (`MANIFEST.in`) and load them
-  after relocation.
+- **Wheels** carry the runtime media assets (templates, the ad logo and the
+  survey example photos; `MANIFEST.in` and `setup.py` `RUNTIME_MEDIA`) and load
+  them after relocation. A new asset is added in four places that tests keep in
+  step: `.dockerignore`, `MANIFEST.in`, `RUNTIME_MEDIA` and
+  `tests/test_deployment.py`.
 - **Latest-stack policy**: dependencies are floors, not pins; refresh with
   `uv lock --upgrade` and re-run the gate. OpenCV 5 silently changed text
   rendering once — upgrades can change behaviour without failing imports.

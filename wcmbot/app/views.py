@@ -9,10 +9,11 @@ cache on ``PieceSolve``. The ad banners live in :mod:`wcmbot.app.ads`.
 from __future__ import annotations
 
 import textwrap
+from dataclasses import dataclass
 
 import numpy as np
 
-from ..payload import PreparedTemplate, format_match_summary
+from ..payload import PreparedTemplate, format_match_summary, survey_position_m
 from ..viz import (
     DIAGNOSTIC_KEYS,
     PIECE_COLORS,
@@ -24,10 +25,78 @@ from ..viz import (
 )
 from .state import PieceSolve, SolveSession
 
+CONTRIBUTING = (
+    "This app is almost entirely vibe-coded. If you and/or your AI agents\n"
+    "would like to contribute to its development, proposals and PRs are very\n"
+    "welcome at https://github.com/wcmbotanicals/wcmbot."
+)
 
-def header_markdown(version: str) -> str:
-    return textwrap.dedent(
-        f"""\
+
+@dataclass(frozen=True, slots=True)
+class UiCopy:
+    """The interface wording for one template kind (spelled once, per kind)."""
+
+    title_emoji: str
+    upload_heading: str
+    upload_label: str
+    solve_button: str
+    prompt_upload: str
+    confirmations_heading: str
+    template_heading: str
+
+
+UI_COPY = {
+    "jigsaw": UiCopy(
+        title_emoji="🧩",
+        upload_heading="### Upload puzzle piece(s)",
+        upload_label="Puzzle piece photo",
+        solve_button="🔍 Find piece location",
+        prompt_upload="Upload a puzzle piece photo to infer its position.",
+        confirmations_heading="### Placement confirmations (piece vs matched region)",
+        template_heading="### Template",
+    ),
+    "survey": UiCopy(
+        title_emoji="🌲",
+        upload_heading="### Upload a drone photo",
+        upload_label="Close-up photo",
+        solve_button="🔍 Find photo location",
+        prompt_upload="Upload a close-up photo to find where it was taken on the map.",
+        confirmations_heading="### Placement confirmation (photo vs matched region)",
+        template_heading="### Overhead map",
+    ),
+}
+
+
+def header_markdown(version: str, kind: str = "jigsaw") -> str:
+    if kind == "survey":
+        return (
+            textwrap.dedent(
+                f"""\
+            # 🌲 WCMBot v{version}
+
+            Upload a close-up photo (for example from a low-flying drone) and WCMBot
+            finds where it was taken on a coarser overhead image of the site: its
+            position, heading and footprint. The photo can be at any rotation, at a much
+            finer resolution than the map, and lit differently.
+
+            **Features:**
+            - **Any heading**: the photo is matched at every rotation
+            - **Metric output**: map position and footprint in metres
+            - **Placement confirmation**: the photo, turned north-up, beside its region
+            - **Candidate cycling** when several placements score closely
+
+            **Usage notes:**
+            - Straight-down (nadir) photos work best; include some surroundings.
+            - Matching runs automatically after upload; the button re-runs it.
+
+            """
+            )
+            + CONTRIBUTING
+            + "\n"
+        )
+    return (
+        textwrap.dedent(
+            f"""\
         # 🧩 WCMBot v{version}
 
         Upload a photo of a jigsaw puzzle piece (or several pieces) and WCMBot
@@ -45,10 +114,10 @@ def header_markdown(version: str) -> str:
         - Use a plain background (a bare table works well) and even lighting.
         - Matching runs automatically after upload; the button re-runs it.
 
-        This app is almost entirely vibe-coded. If you and/or your AI agents
-        would like to contribute to its development, proposals and PRs are very
-        welcome at https://github.com/wcmbotanicals/wcmbot.
         """
+        )
+        + CONTRIBUTING
+        + "\n"
     )
 
 
@@ -57,7 +126,7 @@ def piece_color(index: int) -> tuple[int, int, int]:
     return PIECE_COLORS[(index - 1) % len(PIECE_COLORS)]
 
 
-PROMPT_UPLOAD = "Upload a puzzle piece photo to infer its position."
+PROMPT_UPLOAD = UI_COPY["jigsaw"].prompt_upload
 PROMPT_DETAILS = "Run the matcher to view match details."
 # A candidate control outlived its server-side session (idle expiry).
 PROMPT_EXPIRED = (
@@ -90,16 +159,18 @@ def template_view(
     return canvas
 
 
-def location_markdown(session: SolveSession | None) -> str:
-    """The headline result: row/col/rotation for a single piece, the coloured
-    per-piece table for a batch."""
+def location_markdown(session: SolveSession | None, kind: str = "jigsaw") -> str:
+    """The headline result: row/col/rotation for a single piece (map position for a
+    survey photo), the coloured per-piece table for a batch."""
     if session is None or not session.pieces:
-        return PROMPT_UPLOAD
+        return UI_COPY[kind].prompt_upload
     if not session.multipiece:
         piece = session.pieces[0]
         if piece.error:
             return f"**Error:** {piece.error}"
         match = piece.match
+        if piece.payload.kind == "survey":
+            return _survey_location(piece)
         return f"**Row:** {match.row}  **Col:** {match.col}  **Rotation:** {match.rot}°"
 
     lines = ["| Piece | Row | Col | Rot |", "|-------|-----|-----|-----|"]
@@ -118,7 +189,18 @@ def location_markdown(session: SolveSession | None) -> str:
     return "\n".join(lines)
 
 
-def summary_markdown(session: SolveSession | None) -> str:
+def _survey_location(piece: PieceSolve) -> str:
+    match = piece.match
+    pos = survey_position_m(piece.payload, match)
+    where = (
+        f"x {pos[0]:.1f} m, y {pos[1]:.1f} m"
+        if pos is not None
+        else f"px {match.center[0]:.0f}, {match.center[1]:.0f}"
+    )
+    return f"**Map position:** {where}  **Rotation:** {match.angle_deg or 0:.0f}°"
+
+
+def summary_markdown(session: SolveSession | None, kind: str = "jigsaw") -> str:
     """Progress + timing + the selected candidate's details."""
     if session is None:
         return PROMPT_DETAILS
@@ -147,7 +229,7 @@ def summary_markdown(session: SolveSession | None) -> str:
             if session.multipiece:
                 lines.append(f"**Piece {shown.index}**")
             lines.append(format_match_summary(shown.payload, shown.match_index))
-    return "\n\n".join(lines) if lines else PROMPT_UPLOAD
+    return "\n\n".join(lines) if lines else UI_COPY[kind].prompt_upload
 
 
 def ensure_pair(piece: PieceSolve, match_index: int | None = None) -> np.ndarray | None:
@@ -175,10 +257,13 @@ def piece_confirmation_view(piece: PieceSolve) -> np.ndarray | None:
     idx = piece.payload.clamp_index(piece.match_index)
     pair = ensure_pair(piece, idx)
     m = piece.payload.matches[idx]
-    header = (
-        f"Piece {piece.index} — row {m.row}, col {m.col}, rot {m.rot}°"
-        f" (candidate {idx + 1}/{len(piece.payload.matches)})"
-    )
+    of = f"(candidate {idx + 1}/{len(piece.payload.matches)})"
+    if piece.payload.kind == "survey":
+        pos = survey_position_m(piece.payload, m)
+        where = f"x {pos[0]:.1f} m, y {pos[1]:.1f} m" if pos is not None else "map"
+        header = f"Photo — {where}, rot {m.angle_deg or 0:.0f}° {of}"
+    else:
+        header = f"Piece {piece.index} — row {m.row}, col {m.col}, rot {m.rot}° {of}"
     return label_image(pair, header)
 
 
@@ -187,8 +272,9 @@ def piece_confirmation_markdown(piece: PieceSolve) -> str:
     if piece.payload is None or not piece.payload.matches:
         return f"**Piece {piece.index}:** no match"
     idx = piece.payload.clamp_index(piece.match_index)  # read once (see above)
+    noun = "Photo" if piece.payload.kind == "survey" else f"Piece {piece.index}"
     return (
-        f"**Piece {piece.index} candidates: "
+        f"**{noun} candidates: "
         f"{idx + 1}/{len(piece.payload.matches)}**\n\n"
         f"{format_match_summary(piece.payload, idx)}"
     )

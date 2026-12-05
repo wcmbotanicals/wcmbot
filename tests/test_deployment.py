@@ -184,6 +184,10 @@ def test_wheel_contains_runtime_media(tmp_path):
         "media/templates/templates.json",
         "media/templates/grass_puzzle.png",
         "media/templates/maze_puzzle.png",
+        "media/templates/santa_farm.png",
+        "media/surveys/santa_farm/drone_photo_1.jpg",
+        "media/surveys/santa_farm/drone_photo_2.jpg",
+        "media/surveys/santa_farm/drone_photo_3.jpg",
     ):
         assert f"wcmbot/_runtime/{asset}" in names, asset
     env = {**os.environ, "PYTHONPATH": str(extracted)}
@@ -195,6 +199,8 @@ def test_wheel_contains_runtime_media(tmp_path):
             "from wcmbot.templates import load_template_registry; "
             "r=load_template_registry(); "
             "assert all(s.template_path.is_file() for s in r.templates.values()); "
+            "assert all(p.is_file() for s in r.templates.values() "
+            "for p in s.example_photos); "
             "assert MUSPAN_LOGO_DATA_URI.startswith('data:image/png;base64,')",
         ],
         cwd=extracted,
@@ -231,6 +237,12 @@ def test_docker_context_excludes_local_and_nonruntime_data():
         "!media/templates/templates.json",
         "!media/templates/grass_puzzle.png",
         "!media/templates/maze_puzzle.png",
+        "!media/templates/santa_farm.png",
+        "!media/surveys/",
+        "!media/surveys/santa_farm/",
+        "!media/surveys/santa_farm/drone_photo_1.jpg",
+        "!media/surveys/santa_farm/drone_photo_2.jpg",
+        "!media/surveys/santa_farm/drone_photo_3.jpg",
     }
     assert set(rules) - {rule for rule in rules if rule.startswith("!")} == {
         "**",

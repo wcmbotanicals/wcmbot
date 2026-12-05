@@ -32,6 +32,10 @@ vision. It is a piece-to-template *localizer*, not an edge-to-edge assembler.
 - **Grid overlay** with row/column numbers (toggleable), plus template rotation
 - **Export template grids** to print-ready, DPI-tagged PNG via
   `python -m wcmbot.cli.export_grid`
+- **Survey mode**: place a close-up photo (e.g. from a low-flying drone) on a
+  coarser overhead map of the site, at any heading, with its map position and
+  footprint in metres. The bundled `santa_farm` template is a synthetic
+  Christmas-tree farm with example drone photos
 - **HuggingFace Spaces ready** (CPU-only deployment is the reference target)
 
 ## How it works
@@ -52,6 +56,14 @@ engine is a reserved future seam, not shipped):
    soft grid-cell-centre prior and a per-template die-cut grid calibration.
 5. **Ranked candidates** — the top placements (with outlines) are kept for
    review in the UI.
+
+**Survey templates** (`"kind": "survey"`) skip stages 1–3: a drone photo is
+already a rectangle that fills its frame. Both the map and the photo are
+locally normalised (Gaussian local mean and standard deviation), the photo is
+resized to map scale from the two declared ground resolutions, and a masked
+CCOEFF sweep over the full circle (6° steps, three scales) is refined at 1° and
+±5 % around the best distinct candidates. The result is the photo's footprint
+quad on the map (`wcmbot/survey.py`).
 
 Correctness is pinned by a frozen ground-truth gate (73 labelled cases) run via
 `python -m eval.harness`. The design, gate semantics and the measurements behind
@@ -96,6 +108,9 @@ uv run python -m wcmbot.app.main --accessible
 
 # Torch backend (CUDA/MPS) — the GPU seam, not a speed switch
 uv run python -m wcmbot.app.main --gpu
+
+# Offer only some templates, e.g. a survey-only app
+uv run python -m wcmbot.app.main --templates santa_farm
 ```
 
 ### Using the interface
@@ -116,6 +131,12 @@ uv run python -m wcmbot.app.main --gpu
    its confirmation and step through the ranked alternatives, already while
    the rest of a batch is still solving; diagnostic panels (mask + correlation
    imagery) are available for single-piece mode
+
+On a survey template the wording follows the map ("Upload a drone photo",
+"Find photo location"). Example photos sit under the upload, and clicking one
+places it. The result reads as a map position in metres plus a heading, and
+the photo, turned to the map's orientation, appears beside its footprint. The
+multipiece, rotation and grid controls are hidden there.
 
 ### Running with Docker
 
@@ -185,7 +206,8 @@ wcmbot/
 ├── docs/                      # Architecture/design notes + rebuild post-mortem
 ├── media/
 │   ├── templates/             # Template images + registry (templates.json)
-│   └── pieces/                # Regression-corpus piece photos
+│   ├── pieces/                # Regression-corpus piece photos
+│   └── surveys/               # Example photos for survey templates
 ├── wcmbot/
 │   ├── config.py              # MatcherConfig + overrides
 │   ├── segmentation.py        # bg-distance foreground masks
@@ -194,6 +216,7 @@ wcmbot/
 │   ├── matching/              # representation + backends + search
 │   ├── pipeline.py            # prepare_template / find_piece
 │   ├── multipiece.py          # multi-piece detection + iteration
+│   ├── survey.py              # survey mode: photo -> footprint on an overhead map
 │   ├── viz.py                 # rendering primitives + view assembly
 │   ├── app/                   # Gradio app (state/views/callbacks/interface)
 │   └── cli/                   # export_grid

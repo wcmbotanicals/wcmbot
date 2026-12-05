@@ -18,6 +18,7 @@ chromium``); deselect with ``-m "not browser"``.
 from __future__ import annotations
 
 import base64
+import csv
 import json
 import re
 import urllib.error
@@ -47,6 +48,22 @@ def app_url():
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("GRADIO_ANALYTICS_ENABLED", "False")
         args = build_arg_parser().parse_args([])
+        demo = build_app(args)
+        _, url, _ = demo.launch(
+            prevent_thread_lock=True, quiet=True, **launch_kwargs(args)
+        )
+        try:
+            yield url
+        finally:
+            demo.close()
+
+
+@pytest.fixture(scope="module")
+def survey_app_url():
+    """The survey-only app a talk or field team would run (no puzzle templates)."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("GRADIO_ANALYTICS_ENABLED", "False")
+        args = build_arg_parser().parse_args(["--templates", "santa_farm"])
         demo = build_app(args)
         _, url, _ = demo.launch(
             prevent_thread_lock=True, quiet=True, **launch_kwargs(args)
@@ -456,3 +473,69 @@ def test_new_solve_clears_the_previous_sessions_candidate_buttons(
     )
     t = page.evaluate("() => window.__t")
     assert "cleared" in t and t["cleared"] <= t["streaming"], t
+
+
+def _survey_truth(photo: str) -> dict[str, str]:
+    path = Path(__file__).resolve().parents[1] / "eval" / "data" / "surveys.csv"
+    with path.open(newline="") as f:
+        return next(row for row in csv.DictReader(f) if row["photo"] == photo)
+
+
+def test_survey_only_app_places_an_example_photo(page: Page, survey_app_url: str):
+    survey = views.UI_COPY["survey"]
+    page.goto(survey_app_url)
+    expect(page.locator("#location")).to_have_text(survey.prompt_upload)
+    expect(page.get_by_text("Upload a drone photo", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name=survey.solve_button)).to_be_visible()
+    body = page.locator("body").inner_text().lower()
+    assert "puzzle" not in body and "jigsaw" not in body
+    _open_settings_survey(page)
+    # One template, so no picker; and none of the jigsaw-only controls.
+    for label in (
+        "Template",
+        "Multipiece mode (batch)",
+        "Template rotation (degrees)",
+        "Show grid on template",
+    ):
+        expect(page.get_by_label(label, exact=True)).to_be_hidden()
+
+    page.locator("#examples-santa_farm img").first.click()
+    truth = _survey_truth("drone_photo_1.jpg")
+    location = page.locator("#location")
+    expect(location).to_contain_text("Map position:", timeout=SOLVE_TIMEOUT_MS)
+    match = re.search(
+        r"x ([\d.]+) m, y ([\d.]+) m\s+Rotation: (\d+)°", location.inner_text()
+    )
+    assert match is not None
+    x_m, y_m, rot = (float(v) for v in match.groups())
+    assert abs(x_m - float(truth["x_m"])) < 0.5
+    assert abs(y_m - float(truth["y_m"])) < 0.5
+    assert abs((rot - float(truth["heading_deg"]) + 180) % 360 - 180) <= 3
+    expect(page.locator("#pair-view")).to_contain_text("Photo candidates: 1/")
+
+
+def _open_settings_survey(page: Page) -> None:
+    page.locator("#settings").get_by_role(
+        "button", name=re.compile("^Settings")
+    ).click()
+    expect(page.get_by_label("Show diagnostic panels", exact=True)).to_be_visible()
+
+
+def test_switching_to_a_survey_map_and_back_restores_jigsaw_wording(
+    page: Page, app_url: str
+):
+    jigsaw, survey = views.UI_COPY["jigsaw"], views.UI_COPY["survey"]
+    _open(page, app_url)
+    _open_settings(page)
+    _choose(page, "Template", "Santa's tree farm (aerial survey)")
+    expect(page.locator("#location")).to_have_text(survey.prompt_upload)
+    expect(page.get_by_role("button", name=survey.solve_button)).to_be_visible()
+    expect(page.locator("#examples-santa_farm")).to_be_visible()
+    expect(page.get_by_label("Multipiece mode (batch)", exact=True)).to_be_hidden()
+    expect(page.get_by_label("Show grid on template", exact=True)).to_be_hidden()
+
+    _choose(page, "Template", "Grass Puzzle")
+    expect(page.locator("#location")).to_have_text(jigsaw.prompt_upload)
+    expect(page.get_by_role("button", name=jigsaw.solve_button)).to_be_visible()
+    expect(page.locator("#examples-santa_farm")).to_be_hidden()
+    expect(page.get_by_label("Multipiece mode (batch)", exact=True)).to_be_visible()

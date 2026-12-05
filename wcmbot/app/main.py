@@ -27,6 +27,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Make the app accessible over the local network (bind 0.0.0.0).",
     )
     parser.add_argument(
+        "--templates",
+        nargs="+",
+        metavar="ID",
+        help=(
+            "Offer only these registry templates (by id), e.g. "
+            "`--templates santa_farm` for a survey-only app. Default: every "
+            "registered template."
+        ),
+    )
+    parser.add_argument(
         "--gpu",
         action="store_true",
         help=(
@@ -63,9 +73,10 @@ def build_app(args: argparse.Namespace) -> gr.Blocks:
     if args.gpu:
         _assert_torch_accel_available()
         extra_overrides = {"backend": "torch"}
-    runtime = AppRuntime(
-        registry=load_template_registry(), extra_overrides=extra_overrides
-    )
+    registry = load_template_registry()
+    if args.templates:
+        registry = registry.subset(args.templates)
+    runtime = AppRuntime(registry=registry, extra_overrides=extra_overrides)
     return build_interface(runtime)
 
 

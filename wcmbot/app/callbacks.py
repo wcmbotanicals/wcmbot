@@ -28,6 +28,7 @@ from ..imaging import is_heif, load_bgr
 from ..multipiece import find_multipiece_regions, iter_region_crops
 from ..payload import PreparedTemplate
 from ..pipeline import find_piece, prepare_registered_template
+from ..survey import find_photo
 from ..templates import TemplateRegistry
 from ..viz import DIAGNOSTIC_KEYS, build_multipiece_overview
 from . import views
@@ -154,10 +155,12 @@ def global_views(
     """The session-wide result views ``(location_md, summary_md,
     template_img)`` — the ones every piece's candidate choice feeds into."""
     _, template = runtime.prepared(template_id, int(rotation))
+    kind = runtime.registry.get(template_id).kind
     return (
-        views.location_markdown(session),
-        views.summary_markdown(session),
-        views.template_view(template, show_grid, session),
+        views.location_markdown(session, kind),
+        views.summary_markdown(session, kind),
+        # A survey map has no piece grid to overlay.
+        views.template_view(template, show_grid and kind == "jigsaw", session),
     )
 
 
@@ -218,6 +221,26 @@ def solve(
     except Exception:
         logger.exception("Upload validation or decode failed")
         session.error = "Could not read the upload. Check its format and size."
+        session.done = True
+        yield render_outputs(runtime, session, template_id, rotation, show_grid)
+        return
+
+    spec = runtime.registry.get(template_id)
+    if spec.kind == "survey":
+        # One photo per upload: the multipiece setting does not apply to survey maps.
+        session.multipiece = False
+        session.total_expected = 1
+        try:
+            piece = PieceSolve(
+                index=1, payload=find_photo(image_bgr, template, spec.survey)
+            )
+        except Exception:
+            logger.exception("Survey photo placement failed")
+            piece = PieceSolve(
+                index=1, payload=None, error="Could not place this photo."
+            )
+        session.pieces.append(piece)
+        session.elapsed_s = time.perf_counter() - start
         session.done = True
         yield render_outputs(runtime, session, template_id, rotation, show_grid)
         return

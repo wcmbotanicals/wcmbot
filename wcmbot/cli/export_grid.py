@@ -90,6 +90,11 @@ def export_template_grid(
         raise ValueError(f"dpi must be a positive integer, got {dpi!r}")
     registry = registry or load_template_registry()
     spec = registry.get(template_id)
+    if spec.kind != "jigsaw":
+        raise ValueError(
+            f"Template {template_id!r} is a {spec.kind} map: it has no piece grid "
+            "to export"
+        )
     if rotation is None:
         rotation = spec.default_rotation
 
@@ -199,6 +204,8 @@ def main(argv: list[str] | None = None) -> None:
         if args.list:
             print("Available templates:")
             for spec in registry.templates.values():
+                if spec.kind != "jigsaw":
+                    continue  # survey maps have no grid to print
                 print(f"  - {spec.template_id}: {spec.label}")
                 print(
                     f"    ({spec.rows}×{spec.cols} grid, "
