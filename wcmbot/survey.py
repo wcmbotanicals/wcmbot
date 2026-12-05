@@ -6,8 +6,9 @@ their frame:
 
 - no segmentation or corner normalisation (the photo *is* the pattern);
 - any rotation (a drone's heading is arbitrary), so the search sweeps the full circle;
-- scale comes from the template's declared ground resolutions (``gsd_m_per_px`` of
-  the map, ``photo_gsd_m_per_px`` of the photos), refined within a small window;
+- scale comes from the template's declared ground resolutions: ``gsd_m_per_px`` of
+  the map, and ``photo_gsd_m_per_px`` of the photos, either one value (searched
+  within +/-10 %) or a ``[min, max]`` range for photos flown at different heights;
 - the result is the photo's footprint on the map: a rotated quadrilateral, reported
   in pixels and metres.
 
@@ -15,8 +16,8 @@ Representation: grayscale **local normalisation** (subtract a Gaussian local mea
 divide by the local standard deviation) on both sides, matched with masked
 ``TM_CCOEFF_NORMED``. This removes the exposure, white-balance and shading
 differences between a survey flown months earlier and today's drone photos. The
-search is a coarse sweep over (angle, scale) at full map resolution, then a fine
-angle/scale refine around the best distinct candidates.
+search is a coarse sweep over (angle, scale) at half map resolution, then a fine
+angle/scale refine at full resolution around the best distinct candidates.
 
 Measured on 36 synthetic drone photos of a Christmas-tree farm against a 10 cm/px
 overhead survey:
@@ -24,9 +25,13 @@ overhead survey:
 - coarse sweep only, 9 x 6 m footprints: a normalisation scale of 0.8 m placed 30/36
   within 0.5 m, against 27/36 at 0.5 m; every miss was a self-similar planting row
   with a near-tied runner-up;
-- the shipped search (coarse + fine refine), 12 x 8 m footprints at 0.5 cm/px: 36/36
-  within 0.5 m, median error 0.09 m, angle error <= 1.3°, lead over the runner-up
-  >= 0.137, 3.7 s per photo on a laptop CPU.
+- coarse + fine refine, all photos at 0.5 cm/px (12 x 8 m footprints): 36/36 within
+  0.5 m, median error 0.09 m, 3.7 s per photo with a full-resolution coarse sweep;
+- the shipped search, photos flown at different heights (0.36-0.74 cm/px, footprints
+  8.6 x 5.7 m to 17.7 x 11.8 m) against a declared range of 0.3-0.8 cm/px: 36/36
+  within 0.5 m, median error 0.10 m, angle error <= 1.3°, lead over the runner-up
+  >= 0.04, 2.5 s per photo on a laptop CPU. A full-resolution coarse sweep gave the
+  same placements at 12 s per photo.
 """
 
 from __future__ import annotations
@@ -48,13 +53,17 @@ from .payload import Match, MatchPayload, PreparedTemplate
 _NORM_SIGMA_M = 0.8
 # Coarse angle step: at most 3° off before the refine, which fixes the rest.
 _COARSE_ANGLE_STEP_DEG = 6.0
-# Coarse scales: drone altitude drift around the declared photo resolution.
-_COARSE_SCALES = (0.9, 1.0, 1.1)
+# Coarse scales are spaced about this ratio apart across the photo resolution range.
+_COARSE_SCALE_RATIO = 1.1
+# A single declared photo resolution allows this much altitude drift either way.
+_PHOTO_GSD_TOLERANCE = 0.1
 _FINE_ANGLE_SPAN_DEG = 4.0
 _FINE_ANGLE_STEP_DEG = 1.0
 _FINE_SCALE_SPAN = 0.05
 _FINE_SCALE_STEPS = 5
 _COARSE_TOP_K = 6  # distinct candidates refined at fine resolution
+# The coarse sweep runs on both fields shrunk by this factor (4x fewer pixels).
+_COARSE_DOWNSAMPLE = 2
 _ROI_PAD_PX = 6
 _PER_COMBO_PEAKS = 3
 _MIN_PATTERN_PX = 12
@@ -62,33 +71,75 @@ _MIN_PATTERN_PX = 12
 _DISPLAY_MAX_SIDE = 1200
 
 
+def _positive(name: str, value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a positive finite number, got {value!r}")
+    if not math.isfinite(float(value)) or float(value) <= 0:
+        raise ValueError(f"{name} must be a positive finite number, got {value!r}")
+    return float(value)
+
+
 @dataclass(frozen=True, slots=True)
 class SurveyConfig:
-    """Ground resolutions of a survey template and its photos, in metres per pixel."""
+    """Ground resolutions of a survey template and its photos, in metres per pixel.
+
+    ``photo_gsd_m_per_px`` is one value, for photos flown at about the same height
+    (searched within +/-10 %), or a ``(min, max)`` range, for photos flown at
+    different heights.
+    """
 
     gsd_m_per_px: float
-    photo_gsd_m_per_px: float
+    photo_gsd_m_per_px: float | tuple[float, float]
     top_match_count: int = 5
 
     def __post_init__(self) -> None:
-        for name in ("gsd_m_per_px", "photo_gsd_m_per_px"):
-            value = getattr(self, name)
-            if (
-                isinstance(value, bool)
-                or not math.isfinite(float(value))
-                or float(value) <= 0
-            ):
+        object.__setattr__(
+            self, "gsd_m_per_px", _positive("gsd_m_per_px", self.gsd_m_per_px)
+        )
+        photo = self.photo_gsd_m_per_px
+        if isinstance(photo, (list, tuple)):
+            if len(photo) != 2:
                 raise ValueError(
-                    f"{name} must be a positive finite number, got {value!r}"
+                    "photo_gsd_m_per_px must be a number or a [min, max] pair, "
+                    f"got {photo!r}"
                 )
-            object.__setattr__(self, name, float(value))
+            lo, hi = (_positive("photo_gsd_m_per_px", v) for v in photo)
+            if lo > hi:
+                raise ValueError(f"photo_gsd_m_per_px range {photo!r} has min > max")
+            object.__setattr__(self, "photo_gsd_m_per_px", (lo, hi))
+        else:
+            object.__setattr__(
+                self, "photo_gsd_m_per_px", _positive("photo_gsd_m_per_px", photo)
+            )
         if int(self.top_match_count) < 1:
             raise ValueError("top_match_count must be >= 1")
 
     @property
+    def photo_gsd_range(self) -> tuple[float, float]:
+        """The photo resolutions searched, in metres per pixel."""
+        photo = self.photo_gsd_m_per_px
+        if isinstance(photo, tuple):
+            return photo
+        return photo * (1 - _PHOTO_GSD_TOLERANCE), photo * (1 + _PHOTO_GSD_TOLERANCE)
+
+    @property
     def scale(self) -> float:
-        """Photo-to-map scale factor (map pixels per photo pixel)."""
-        return self.photo_gsd_m_per_px / self.gsd_m_per_px
+        """Nominal photo-to-map scale factor (map pixels per photo pixel).
+
+        The declared photo resolution, or the geometric middle of a declared range.
+        """
+        photo = self.photo_gsd_m_per_px
+        nominal = math.sqrt(photo[0] * photo[1]) if isinstance(photo, tuple) else photo
+        return nominal / self.gsd_m_per_px
+
+    @property
+    def coarse_scales(self) -> tuple[float, ...]:
+        """Coarse search scales, relative to the nominal ``scale``."""
+        lo, hi = (g / self.gsd_m_per_px / self.scale for g in self.photo_gsd_range)
+        steps = max(1, round(math.log(hi / lo) / math.log(_COARSE_SCALE_RATIO)))
+        if hi == lo:
+            return (lo,)
+        return tuple(float(v) for v in np.geomspace(lo, hi, steps + 1))
 
     @property
     def sigma_px(self) -> float:
@@ -127,6 +178,7 @@ class SurveyEngine:
         self.field = _immutable_array(
             local_normalize(_gray(template.rgb), cfg.sigma_px)
         )
+        self.coarse_field = _immutable_array(_shrink(self.field))
 
     def photo_pattern(self, photo_rgb: np.ndarray) -> np.ndarray:
         """The photo at map scale, locally normalised (payload ``piece_field``)."""
@@ -163,9 +215,10 @@ class SurveyEngine:
         scale: float,
         roi: tuple[int, int, int, int] | None,
     ) -> list[_Candidate]:
+        """Match one (angle, scale) on the whole coarse field or a full-field ROI."""
         pat, mask, M = self._warp(pattern, angle, scale)
         if roi is None:
-            x0, y0, field = 0, 0, self.field
+            x0, y0, field = 0, 0, self.coarse_field
         else:
             x0, y0, x1, y1 = roi
             field = self.field[y0:y1, x0:x1]
@@ -191,15 +244,32 @@ class SurveyEngine:
             ] = -1.0
         return out
 
+    def _lift(self, c: _Candidate, pattern: np.ndarray) -> _Candidate:
+        """A coarse-field candidate, re-expressed at full map resolution."""
+        h, w = pattern.shape[:2]
+        sw, sh = max(1, round(w * c.scale)), max(1, round(h * c.scale))
+        _, (nw, nh) = rotate_expand_matrix((sh, sw), c.angle)
+        cx, cy = (v * _COARSE_DOWNSAMPLE for v in _centre(c))
+        return _Candidate(
+            c.score,
+            c.angle,
+            c.scale,
+            round(cx - nw / 2),
+            round(cy - nh / 2),
+            c.matrix,
+            (nw, nh),
+        )
+
     def search(self, pattern: np.ndarray) -> list[Match]:
         angles = np.arange(0.0, 360.0, _COARSE_ANGLE_STEP_DEG)
+        small = _shrink(pattern)
         tasks: list[Callable[[], list]] = [
-            (lambda a=a, s=s: self._eval(pattern, float(a), s, None))
-            for s in _COARSE_SCALES
+            (lambda a=a, s=s: self._eval(small, float(a), s, None))
+            for s in self.cfg.coarse_scales
             for a in angles
         ]
         coarse = [c for chunk in _run_parallel(tasks) for c in chunk]
-        seeds = _distinct(coarse, _COARSE_TOP_K)
+        seeds = [self._lift(c, pattern) for c in _distinct(coarse, _COARSE_TOP_K)]
 
         fine_tasks: list[Callable[[], list]] = []
         fine_angles = np.arange(
@@ -227,9 +297,18 @@ class SurveyEngine:
                         )
                     )
         fine = [c for chunk in _run_parallel(fine_tasks) for c in chunk]
-        best = _distinct(fine + seeds, self.cfg.top_match_count)
+        best = _distinct(fine, self.cfg.top_match_count)
         h, w = pattern.shape[:2]
         return [_to_match(c, (w, h)) for c in best]
+
+
+def _shrink(field: np.ndarray) -> np.ndarray:
+    h, w = field.shape[:2]
+    size = (
+        max(1, round(w / _COARSE_DOWNSAMPLE)),
+        max(1, round(h / _COARSE_DOWNSAMPLE)),
+    )
+    return cv2.resize(field, size, interpolation=cv2.INTER_AREA)
 
 
 def _centre(c: _Candidate) -> tuple[float, float]:

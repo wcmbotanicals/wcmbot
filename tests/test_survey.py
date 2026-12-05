@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import re
 from pathlib import Path
 
 import cv2
@@ -183,6 +184,40 @@ def test_find_photo_recovers_position_heading_and_footprint(
     assert best.score - payload.matches[1].score > 0.1
 
 
+@pytest.mark.parametrize(
+    ("centre_m", "heading_deg", "gsd_factor"),
+    [((17.0, 13.0), 64.0, 0.7), ((29.0, 21.0), 305.0, 1.45)],
+)
+def test_find_photo_with_a_resolution_range_recovers_the_flying_height(
+    site, centre_m, heading_deg, gsd_factor
+):
+    """Photos flown far lower or higher than nominal, searched over a range."""
+    trees, waves, template, _ = site
+    cfg = SurveyConfig(
+        gsd_m_per_px=MAP_GSD, photo_gsd_m_per_px=(0.6 * PHOTO_GSD, 1.6 * PHOTO_GSD)
+    )
+    gsd = PHOTO_GSD * gsd_factor
+    photo = _render_photo(trees, waves, centre_m, heading_deg, gsd, seed=2)
+    payload = find_photo(photo, template, cfg)
+    best = payload.matches[0]
+    centre_px, corners_px = _truth_px(centre_m, heading_deg, gsd)
+
+    assert math.dist(best.center, centre_px) < 1.5
+    angle_err = (best.angle_deg - heading_deg + 180) % 360 - 180
+    assert abs(angle_err) <= 2.0
+    quad = np.asarray(best.contours[0], dtype=np.float64)
+    assert np.max(np.linalg.norm(quad - corners_px, axis=1)) < 2.5
+    # The flying height comes out as the footprint (the photo's size on the ground).
+    footprint = re.search(
+        r"Footprint: ([\d.]+) m x ([\d.]+) m", format_match_summary(payload, 0)
+    )
+    assert footprint is not None
+    w, h = PHOTO_PX
+    assert float(footprint[1]) == pytest.approx(w * gsd, abs=0.15)
+    assert float(footprint[2]) == pytest.approx(h * gsd, abs=0.15)
+    assert best.score - payload.matches[1].score > 0.1
+
+
 def test_find_photo_payload_contract(site):
     trees, waves, template, cfg = site
     photo = _render_photo(trees, waves, (20.0, 15.0), 200.0, PHOTO_GSD)
@@ -230,6 +265,10 @@ def test_find_photo_rejects_a_photo_too_coarse_for_the_map(site):
         {"gsd_m_per_px": float("nan"), "photo_gsd_m_per_px": 0.005},
         {"gsd_m_per_px": True, "photo_gsd_m_per_px": 0.005},
         {"gsd_m_per_px": 0.1, "photo_gsd_m_per_px": 0.005, "top_match_count": 0},
+        {"gsd_m_per_px": 0.1, "photo_gsd_m_per_px": "0.005"},
+        {"gsd_m_per_px": 0.1, "photo_gsd_m_per_px": (0.008, 0.003)},
+        {"gsd_m_per_px": 0.1, "photo_gsd_m_per_px": (0.003, 0.005, 0.008)},
+        {"gsd_m_per_px": 0.1, "photo_gsd_m_per_px": (0.0, 0.008)},
     ],
 )
 def test_survey_config_rejects_invalid_values(kwargs):
@@ -243,6 +282,21 @@ def test_survey_config_scale_and_normalisation_width():
     assert cfg.sigma_px == pytest.approx(8.0)  # 0.8 m on the ground
 
 
+def test_survey_config_resolution_range_and_coarse_scales():
+    one = SurveyConfig(gsd_m_per_px=0.1, photo_gsd_m_per_px=0.005)
+    assert one.photo_gsd_range == pytest.approx((0.0045, 0.0055))
+    assert len(one.coarse_scales) == 3
+    span = SurveyConfig(gsd_m_per_px=0.1, photo_gsd_m_per_px=[0.003, 0.008])
+    assert span.photo_gsd_m_per_px == (0.003, 0.008)  # a list is kept as a tuple
+    assert span.scale == pytest.approx(math.sqrt(0.003 * 0.008) / 0.1)
+    scales = np.array(span.coarse_scales) * span.scale * 0.1  # back to m per px
+    assert scales[0] == pytest.approx(0.003) and scales[-1] == pytest.approx(0.008)
+    assert np.all(scales[1:] / scales[:-1] < 1.105)  # about 10 % apart
+    fixed = SurveyConfig(gsd_m_per_px=0.1, photo_gsd_m_per_px=(0.005, 0.005))
+    assert fixed.coarse_scales == pytest.approx((1.0,))
+    hash(span)  # engines are cached per config
+
+
 # --- templates registry ------------------------------------------------------------ #
 def _write_registry(tmp_path, entry: dict) -> object:
     path = tmp_path / "templates.json"
@@ -254,7 +308,9 @@ def test_shipped_survey_template_is_complete():
     spec = load_template_registry().get("santa_farm")
     assert spec.kind == "survey"
     assert spec.template_path.is_file()
-    assert spec.survey == SurveyConfig(gsd_m_per_px=0.1, photo_gsd_m_per_px=0.005)
+    assert spec.survey == SurveyConfig(
+        gsd_m_per_px=0.1, photo_gsd_m_per_px=(0.003, 0.008)
+    )
     assert len(spec.example_photos) >= 1
     assert all(
         p.is_file() and p.stat().st_size < 1_000_000 for p in spec.example_photos
@@ -279,6 +335,11 @@ def test_jigsaw_templates_have_no_survey_config():
         (
             {"kind": "survey", "gsd_m_per_px": -0.1, "photo_gsd_m_per_px": 0.005},
             "positive finite",
+        ),
+        (
+            {"kind": "survey", "gsd_m_per_px": 0.1,
+             "photo_gsd_m_per_px": [0.008, 0.003]},
+            "min > max",
         ),
     ],
 )  # fmt: skip
@@ -309,8 +370,13 @@ def test_registry_subset_keeps_order_and_picks_a_default():
     farm = reg.subset(["santa_farm"])
     assert list(farm.templates) == ["santa_farm"]
     assert farm.default_template_id == "santa_farm"
-    both = reg.subset(["santa_farm", reg.default_template_id])
-    assert both.default_template_id == reg.default_template_id
+    # The registry default (the farm) is kept when offered, wherever it is listed.
+    assert reg.default_template_id == "santa_farm"
+    both = reg.subset(["grass_puzzle", "santa_farm"])
+    assert list(both.templates) == ["grass_puzzle", "santa_farm"]
+    assert both.default_template_id == "santa_farm"
+    puzzles = reg.subset(["maze_puzzle", "grass_puzzle"])
+    assert puzzles.default_template_id == "maze_puzzle"
     with pytest.raises(KeyError, match="Unknown template id"):
         reg.subset(["santa_farm", "nope"])
 

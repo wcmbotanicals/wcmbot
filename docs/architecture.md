@@ -177,7 +177,7 @@ Don't re-open these without new evidence; recover deleted code from git.
 | Input cap | 6 MP | ≤ 2 MP breaks crowded-grid detection; 3–4 MP nudge `maze_piece_5` below the .02 margin rule; 37.5 MP uncapped: 2.3 s + 3.0 GiB vs 0.48 s + 0.4 GiB |
 | Speck floor | 0.25 × area-weighted median region | a frame-fraction floor detected zero pieces on a 112-piece photo |
 | Torch backend | parity-checked seam, not default | 2.5 s/piece on MPS vs 0.8 s OpenCV CPU |
-| Survey matching | local normalisation (σ 0.8 m) + masked CCOEFF, full-circle coarse sweep + 1° refine: 36/36 synthetic farm photos within 0.5 m | SIFT + MAGSAC on the photo resized to map scale (too few keypoints on round crowns, repeated rows); σ 0.5 m 27/36 vs 30/36 coarse-only |
+| Survey matching | local normalisation (σ 0.8 m) + masked CCOEFF, full-circle coarse sweep at half resolution over the declared photo-resolution range + full-resolution 1° refine: 36/36 synthetic farm photos within 0.5 m across a twofold range of flying heights, 2.5 s each | SIFT + MAGSAC on the photo resized to map scale (too few keypoints on round crowns, repeated rows); σ 0.5 m 27/36 vs 30/36 coarse-only |
 
 Also measured and not helpful for the maze singles: high-pass fields, colour
 CCORR, a 2× field, masked matchTemplate, core-only masks.

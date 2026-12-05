@@ -34,8 +34,9 @@ vision. It is a piece-to-template *localizer*, not an edge-to-edge assembler.
   `python -m wcmbot.cli.export_grid`
 - **Survey mode**: place a close-up photo (e.g. from a low-flying drone) on a
   coarser overhead map of the site, at any heading, with its map position and
-  footprint in metres. The bundled `santa_farm` template is a synthetic
-  Christmas-tree farm with example drone photos
+  footprint in metres. The bundled `santa_farm` template, which the app opens
+  on, is a synthetic Christmas-tree farm with example drone photos flown at
+  different heights
 - **HuggingFace Spaces ready** (CPU-only deployment is the reference target)
 
 ## How it works
@@ -61,9 +62,10 @@ engine is a reserved future seam, not shipped):
 already a rectangle that fills its frame. Both the map and the photo are
 locally normalised (Gaussian local mean and standard deviation), the photo is
 resized to map scale from the two declared ground resolutions, and a masked
-CCOEFF sweep over the full circle (6° steps, three scales) is refined at 1° and
-±5 % around the best distinct candidates. The result is the photo's footprint
-quad on the map (`wcmbot/survey.py`).
+CCOEFF sweep at half map resolution over the full circle (6° steps, scales 10 %
+apart across the declared photo resolution or range) is refined at full
+resolution, 1° and ±5 %, around the best distinct candidates. The result is the
+photo's footprint quad on the map (`wcmbot/survey.py`).
 
 Correctness is pinned by a frozen ground-truth gate (73 labelled cases) run via
 `python -m eval.harness`. The design, gate semantics and the measurements behind

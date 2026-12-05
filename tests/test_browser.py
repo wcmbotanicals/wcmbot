@@ -43,11 +43,10 @@ SOLVE_TIMEOUT_MS = 120_000
 UNLOCK_TIMEOUT_MS = 10_000
 
 
-@pytest.fixture(scope="module")
-def app_url():
+def _serve(argv: list[str]):
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("GRADIO_ANALYTICS_ENABLED", "False")
-        args = build_arg_parser().parse_args([])
+        args = build_arg_parser().parse_args(argv)
         demo = build_app(args)
         _, url, _ = demo.launch(
             prevent_thread_lock=True, quiet=True, **launch_kwargs(args)
@@ -56,22 +55,24 @@ def app_url():
             yield url
         finally:
             demo.close()
+
+
+@pytest.fixture(scope="module")
+def app_url():
+    """The puzzle templates only, opening on the grass puzzle (the jigsaw tests)."""
+    yield from _serve(["--templates", "grass_puzzle", "maze_puzzle"])
+
+
+@pytest.fixture(scope="module")
+def full_app_url():
+    """Every template, as the Space serves them (opening on the farm survey)."""
+    yield from _serve([])
 
 
 @pytest.fixture(scope="module")
 def survey_app_url():
     """The survey-only app a talk or field team would run (no puzzle templates)."""
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setenv("GRADIO_ANALYTICS_ENABLED", "False")
-        args = build_arg_parser().parse_args(["--templates", "santa_farm"])
-        demo = build_app(args)
-        _, url, _ = demo.launch(
-            prevent_thread_lock=True, quiet=True, **launch_kwargs(args)
-        )
-        try:
-            yield url
-        finally:
-            demo.close()
+    yield from _serve(["--templates", "santa_farm"])
 
 
 def _open(page: Page, url: str) -> None:
@@ -521,21 +522,31 @@ def _open_settings_survey(page: Page) -> None:
     expect(page.get_by_label("Show diagnostic panels", exact=True)).to_be_visible()
 
 
-def test_switching_to_a_survey_map_and_back_restores_jigsaw_wording(
-    page: Page, app_url: str
-):
-    jigsaw, survey = views.UI_COPY["jigsaw"], views.UI_COPY["survey"]
-    _open(page, app_url)
-    _open_settings(page)
-    _choose(page, "Template", "Santa's tree farm (aerial survey)")
+def _expect_survey_controls(page: Page) -> None:
+    survey = views.UI_COPY["survey"]
     expect(page.locator("#location")).to_have_text(survey.prompt_upload)
     expect(page.get_by_role("button", name=survey.solve_button)).to_be_visible()
     expect(page.locator("#examples-santa_farm")).to_be_visible()
     expect(page.get_by_label("Multipiece mode (batch)", exact=True)).to_be_hidden()
     expect(page.get_by_label("Show grid on template", exact=True)).to_be_hidden()
 
+
+def test_full_app_opens_on_the_farm_survey_and_switches_to_a_puzzle_and_back(
+    page: Page, full_app_url: str
+):
+    jigsaw = views.UI_COPY["jigsaw"]
+    page.goto(full_app_url)
+    _open_settings(page)
+    expect(page.get_by_label("Template", exact=True)).to_have_value(
+        "Santa's Christmas tree farm (aerial survey)"
+    )
+    _expect_survey_controls(page)
+
     _choose(page, "Template", "Grass Puzzle")
     expect(page.locator("#location")).to_have_text(jigsaw.prompt_upload)
     expect(page.get_by_role("button", name=jigsaw.solve_button)).to_be_visible()
     expect(page.locator("#examples-santa_farm")).to_be_hidden()
     expect(page.get_by_label("Multipiece mode (batch)", exact=True)).to_be_visible()
+
+    _choose(page, "Template", "Santa's Christmas tree farm (aerial survey)")
+    _expect_survey_controls(page)

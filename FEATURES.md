@@ -89,9 +89,10 @@ flying low over a field or plantation):
 
 - **Any heading**: the photo is matched across the full circle, then refined
   to 1°
-- **Declared scale**: the registry gives the map's and the photos' ground
-  resolution (`gsd_m_per_px`, `photo_gsd_m_per_px`); the search allows ±15 %
-  drift around it
+- **Declared scale**: the registry gives the map's ground resolution
+  (`gsd_m_per_px`) and the photos' (`photo_gsd_m_per_px`): one value, searched
+  within ±10 % (plus a ±5 % refine), or a `[min, max]` range for photos flown
+  at different heights; the footprint size reports the height found
 - **Lighting-robust**: grayscale local normalisation on both sides cancels
   exposure, white-balance and shading differences between an old survey and
   today's photos
@@ -103,10 +104,12 @@ flying low over a field or plantation):
 - `--templates santa_farm` serves a survey-only app
 
 The bundled `santa_farm` map is a synthetic Christmas-tree farm (140 × 95 m at
-10 cm/px) with drone photos at 0.5 cm/px. On 36 such photos the search placed
-36/36 within 0.5 m (median 0.09 m, angle error ≤ 1.3°, 3.7 s each on a laptop
-CPU). `eval/data/surveys.csv` holds the ground truth for the shipped examples.
-The jigsaw gate does not include survey photos.
+10 cm/px), and it is the template the app opens on. Its drone photos were flown
+at different heights (0.36–0.74 cm/px, footprints from 8.6 × 5.7 m to
+17.7 × 11.8 m) and it declares 0.3–0.8 cm/px. On 36 such photos the search
+placed 36/36 within 0.5 m (median 0.10 m, angle error ≤ 1.3°, 2.5 s each on a
+laptop CPU). `eval/data/surveys.csv` holds the ground truth for the shipped
+examples. The jigsaw gate does not include survey photos.
 
 ### 5. Correctness gate
 

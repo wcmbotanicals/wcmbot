@@ -45,9 +45,10 @@ class TemplateSpec:
     piece_dirs: tuple[Path, ...] = field(default_factory=tuple)
     matcher_overrides: dict[str, object] = field(default_factory=dict)
     kind: str = "jigsaw"
-    # Survey templates only: metres per pixel of the map and of the photos placed on it.
+    # Survey templates only: metres per pixel of the map and of the photos placed on it
+    # (the photos' as one value, or a (min, max) range for different flying heights).
     gsd_m_per_px: float | None = None
-    photo_gsd_m_per_px: float | None = None
+    photo_gsd_m_per_px: float | tuple[float, float] | None = None
     example_photos: tuple[Path, ...] = field(default_factory=tuple)
 
     @property
@@ -143,8 +144,12 @@ def load_template_registry(
                     raise ValueError(
                         f"Survey template {template_id!r} must declare {key}"
                     )
-                survey_fields[key] = float(entry[key])
-            SurveyConfig(**survey_fields)  # validate the values once, at load
+                value = entry[key]
+                survey_fields[key] = tuple(value) if isinstance(value, list) else value
+            # Validate the values once, at load, and keep them as normalised there.
+            survey_cfg = SurveyConfig(**survey_fields)
+            survey_fields["gsd_m_per_px"] = survey_cfg.gsd_m_per_px
+            survey_fields["photo_gsd_m_per_px"] = survey_cfg.photo_gsd_m_per_px
             survey_fields["example_photos"] = tuple(
                 _resolve_path(p) for p in entry.get("example_photos", [])
             )
