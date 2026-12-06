@@ -391,34 +391,54 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
         #   disabled until a page reload. An upload Gradio's image
         #   preprocessing cannot decode fails the transcode step (the first to
         #   take it as input), whose only output shows no error, so that
-        #   step's `.failure` also reports it on the session.
+        #   step's `.failure` also reports it on the session;
+        # - an example click starts a solve too, so the lock hides the example
+        #   galleries (a gallery has no interactive switch). Left clickable, an
+        #   example clicked mid-stream queued a second solve, and the first
+        #   stream's unlock step then re-enabled every control while that second
+        #   solve ran (browser-measured).
         stream_locked = [piece_input, solve_btn, template_dd, rotation_dd, show_grid_cb]
+        lock_outputs = [*stream_locked, *example_columns]
+
+        def _galleries(template_id: str | None) -> list:
+            """Each survey template's example gallery: shown while its template is
+            selected (``None`` hides them all, for the stream lock)."""
+            return [
+                gr.update(visible=s.template_id == template_id) for s in survey_examples
+            ]
 
         def _begin_stream() -> list:
             return [
                 *(gr.update(interactive=False) for _ in stream_locked),
+                *_galleries(None),
                 None,
             ]
 
-        def _end_stream() -> list:
-            return [gr.update(interactive=True) for _ in stream_locked]
-
-        def _finish_stream(current_session, *frame) -> list:
+        def _end_stream(template_id: str) -> list:
             return [
-                *_end_stream(),
-                *callbacks.global_views(runtime, current_session, *frame),
+                *(gr.update(interactive=True) for _ in stream_locked),
+                *_galleries(template_id),
+            ]
+
+        def _finish_stream(current_session, template_id, *frame) -> list:
+            return [
+                *_end_stream(template_id),
+                *callbacks.global_views(runtime, current_session, template_id, *frame),
             ]
 
         def _displayable_upload(piece_path: str | None):
             jpeg = callbacks.browser_displayable_upload(piece_path)
             return gr.update() if jpeg is None else jpeg
 
-        def _reject_upload(*frame) -> list:
-            return [*_end_stream(), *callbacks.reject_upload(runtime, *frame)]
+        def _reject_upload(multipiece, template_id, *frame) -> list:
+            rejected = callbacks.reject_upload(runtime, multipiece, template_id, *frame)
+            return [*_end_stream(template_id), *rejected]
 
-        def _fail_solve(current_session, *frame) -> list:
-            failed = callbacks.fail_solve(runtime, current_session, *frame)
-            return [*_end_stream(), *failed]
+        def _fail_solve(current_session, multipiece, template_id, *frame) -> list:
+            failed = callbacks.fail_solve(
+                runtime, current_session, multipiece, template_id, *frame
+            )
+            return [*_end_stream(template_id), *failed]
 
         solve_fn = partial(callbacks.solve, runtime)
         # Clicking an example photo loads it into the upload box; it then solves exactly
@@ -431,7 +451,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
         for trigger in triggers:
             transcoding = trigger(
                 fn=_begin_stream,
-                outputs=[*stream_locked, session],
+                outputs=[*lock_outputs, session],
                 api_visibility="private",
                 concurrency_id=SOLVE_CONCURRENCY_ID,
                 concurrency_limit=1,
@@ -446,7 +466,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
             transcoding.failure(
                 fn=_reject_upload,
                 inputs=[multipiece_cb, template_dd, rotation_dd, show_grid_cb],
-                outputs=[*stream_locked, *outputs],
+                outputs=[*lock_outputs, *outputs],
                 queue=False,
                 api_visibility="private",
             )
@@ -462,7 +482,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
             solving.then(
                 fn=_finish_stream,
                 inputs=[session, template_dd, rotation_dd, show_grid_cb],
-                outputs=[*stream_locked, location_md, summary_md, template_img],
+                outputs=[*lock_outputs, location_md, summary_md, template_img],
                 queue=False,
                 api_visibility="private",
             )
@@ -475,7 +495,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                     rotation_dd,
                     show_grid_cb,
                 ],
-                outputs=[*stream_locked, *outputs],
+                outputs=[*lock_outputs, *outputs],
                 queue=False,
                 api_visibility="private",
             )
@@ -494,10 +514,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                 gr.update(visible=jigsaw),
                 gr.update(value=ui.confirmations_heading),
                 gr.update(value=ui.template_heading),
-                *(
-                    gr.update(visible=s.template_id == template_id)
-                    for s in survey_examples
-                ),
+                *_galleries(template_id),
             ]
 
         kind_outputs = [

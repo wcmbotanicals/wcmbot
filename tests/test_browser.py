@@ -515,6 +515,33 @@ def test_survey_only_app_places_an_example_photo(page: Page, survey_app_url: str
     expect(page.locator("#pair-view")).to_contain_text("Photo candidates: 1/")
 
 
+def test_stream_lock_hides_the_example_gallery(page: Page, survey_app_url: str):
+    # An example click starts a solve, so it is locked like the upload. Left
+    # clickable mid-stream, it queued a second solve, and the first stream's
+    # unlock step re-enabled every control while that second solve ran.
+    survey = views.UI_COPY["survey"]
+    page.goto(survey_app_url)
+    gallery = page.locator("#examples-santa_farm")
+    solve_btn = page.get_by_role("button", name=survey.solve_button)
+    gallery.locator("img").first.click()
+    # One poll reads both, so a fast solve cannot slip between two expects.
+    page.wait_for_function(
+        """(name) => {
+          const btn = [...document.querySelectorAll('button')].find(
+            b => b.innerText.trim() === name);
+          const g = document.querySelector('#examples-santa_farm');
+          return btn && btn.disabled && (!g || !g.checkVisibility());
+        }""",
+        arg=survey.solve_button,
+        timeout=UNLOCK_TIMEOUT_MS,
+    )
+    expect(page.locator("#location")).to_contain_text(
+        "Map position:", timeout=SOLVE_TIMEOUT_MS
+    )
+    expect(solve_btn).to_be_enabled(timeout=UNLOCK_TIMEOUT_MS)
+    expect(gallery).to_be_visible()
+
+
 def _open_settings_survey(page: Page) -> None:
     page.locator("#settings").get_by_role(
         "button", name=re.compile("^Settings")

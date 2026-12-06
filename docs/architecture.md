@@ -196,14 +196,15 @@ CCORR, a 2× field, masked matchTemplate, core-only masks.
   left). Changing the template to another kind relabels the upload, button and
   headings (`views.UI_COPY`) and shows or hides the jigsaw-only controls and
   each survey template's examples. An example click feeds the same locked
-  solve chain as an upload.
+  solve chain as an upload, and the lock hides the example galleries.
 
 **Concurrency model (a running solve owns its session).** Gradio cancellation
 is cooperative: a cancelled stream still delivers its in-flight yield. So a
-*queued* lock step disables upload/solve/template/rotation/grid controls and
-clears the session before a solve (a State written by a queue-free event does
-not fire `gr.render`); the unlock hangs off both `.then` and `.failure`
-(Gradio skips `.then` after a failed step). Candidate controls of already
+*queued* lock step disables upload/solve/template/rotation/grid controls, hides
+the example galleries (a gallery cannot be disabled) and clears the session
+before a solve (a State written by a queue-free event does not fire
+`gr.render`); the unlock hangs off both `.then` and `.failure` (Gradio skips
+`.then` after a failed step). Candidate controls of already
 solved pieces stay live mid-stream: they mutate that `PieceSolve` and write
 only its image + details; the stream's next yield and the unlock step redraw
 the table/template. Clicks never write the session; a queue-free follow-up
