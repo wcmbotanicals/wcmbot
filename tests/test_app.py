@@ -280,6 +280,41 @@ def test_solve_without_upload_yields_blank(runtime):
     assert results[0][0] is None
 
 
+def test_solve_survey_example_places_the_photo(runtime):
+    spec = runtime.registry.get("santa_farm")
+    results = list(
+        callbacks.solve(
+            runtime, str(spec.example_photos[0]), "santa_farm", 0, True, True
+        )
+    )
+    assert len(results) == 1
+    session, location_md, summary_md, template_img = results[0][:4]
+    assert session.done and session.error is None
+    assert not session.multipiece  # survey maps take one photo per upload
+    (piece,) = session.pieces
+    assert piece.error is None and piece.payload.kind == "survey"
+    assert "Map position:** x " in location_md and "Rotation:**" in location_md
+    assert "Footprint:" in summary_md and "Row" not in summary_md
+    assert template_img is not None
+    assert views.piece_confirmation_view(piece) is not None
+    controls_md = views.piece_confirmation_markdown(piece)
+    assert (
+        controls_md.startswith("**Photo candidates: 1/") and "Piece" not in controls_md
+    )
+
+
+def test_solve_survey_failure_is_contained(runtime, monkeypatch):
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("synthetic failure")
+
+    monkeypatch.setattr(callbacks, "find_photo", boom)
+    spec = runtime.registry.get("santa_farm")
+    (out,) = callbacks.solve(
+        runtime, str(spec.example_photos[0]), "santa_farm", 0, False, False
+    )
+    assert out[0].pieces[0].error == "Could not place this photo."
+
+
 def test_cycle_candidate_updates_shared_piece_without_replacing_session(runtime):
     session = _session()
     out = callbacks.cycle_candidate(runtime, 1, 1, session, "grass_puzzle", 0, False)
@@ -359,7 +394,8 @@ def test_build_interface_constructs():
     from wcmbot.app import interface
     from wcmbot.app.interface import build_interface
 
-    demo = build_interface(AppRuntime(registry=load_template_registry()))
+    registry = load_template_registry()
+    demo = build_interface(AppRuntime(registry=registry))
     assert isinstance(demo, gr.Blocks)
     assert demo.api_open is False
     assert demo.delete_cache == (300, interface.CACHE_MAX_AGE_SECONDS)
@@ -373,7 +409,12 @@ def test_build_interface_constructs():
     )
     assert upload.image_mode is None
     solve_fns = [fn for fn in demo.fns.values() if fn.time_limit == 180]
-    assert len(solve_fns) == 2
+    # Upload and button, plus one example-click solve per survey template.
+    survey_examples = sum(
+        1 for spec in registry.templates.values() if spec.example_photos
+    )
+    assert survey_examples >= 1
+    assert len(solve_fns) == 2 + survey_examples
     assert all(
         fn.concurrency_id == "public-solve" and fn.concurrency_limit == 1
         for fn in solve_fns

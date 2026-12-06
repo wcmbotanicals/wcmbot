@@ -18,6 +18,7 @@ chromium``); deselect with ``-m "not browser"``.
 from __future__ import annotations
 
 import base64
+import csv
 import json
 import re
 import urllib.error
@@ -42,11 +43,10 @@ SOLVE_TIMEOUT_MS = 120_000
 UNLOCK_TIMEOUT_MS = 10_000
 
 
-@pytest.fixture(scope="module")
-def app_url():
+def _serve(argv: list[str]):
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("GRADIO_ANALYTICS_ENABLED", "False")
-        args = build_arg_parser().parse_args([])
+        args = build_arg_parser().parse_args(argv)
         demo = build_app(args)
         _, url, _ = demo.launch(
             prevent_thread_lock=True, quiet=True, **launch_kwargs(args)
@@ -55,6 +55,24 @@ def app_url():
             yield url
         finally:
             demo.close()
+
+
+@pytest.fixture(scope="module")
+def app_url():
+    """The puzzle templates only, opening on the grass puzzle (the jigsaw tests)."""
+    yield from _serve(["--templates", "grass_puzzle", "maze_puzzle"])
+
+
+@pytest.fixture(scope="module")
+def full_app_url():
+    """Every template, as the Space serves them (opening on the farm survey)."""
+    yield from _serve([])
+
+
+@pytest.fixture(scope="module")
+def survey_app_url():
+    """The survey-only app a talk or field team would run (no puzzle templates)."""
+    yield from _serve(["--templates", "santa_farm"])
 
 
 def _open(page: Page, url: str) -> None:
@@ -456,3 +474,106 @@ def test_new_solve_clears_the_previous_sessions_candidate_buttons(
     )
     t = page.evaluate("() => window.__t")
     assert "cleared" in t and t["cleared"] <= t["streaming"], t
+
+
+def _survey_truth(photo: str) -> dict[str, str]:
+    path = Path(__file__).resolve().parents[1] / "eval" / "data" / "surveys.csv"
+    with path.open(newline="") as f:
+        return next(row for row in csv.DictReader(f) if row["photo"] == photo)
+
+
+def test_survey_only_app_places_an_example_photo(page: Page, survey_app_url: str):
+    survey = views.UI_COPY["survey"]
+    page.goto(survey_app_url)
+    expect(page.locator("#location")).to_have_text(survey.prompt_upload)
+    expect(page.get_by_text("Upload a drone photo", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name=survey.solve_button)).to_be_visible()
+    body = page.locator("body").inner_text().lower()
+    assert "puzzle" not in body and "jigsaw" not in body
+    _open_settings_survey(page)
+    # One template, so no picker; and none of the jigsaw-only controls.
+    for label in (
+        "Template",
+        "Multipiece mode (batch)",
+        "Template rotation (degrees)",
+        "Show grid on template",
+    ):
+        expect(page.get_by_label(label, exact=True)).to_be_hidden()
+
+    page.locator("#examples-santa_farm img").first.click()
+    truth = _survey_truth("drone_photo_1.jpg")
+    location = page.locator("#location")
+    expect(location).to_contain_text("Map position:", timeout=SOLVE_TIMEOUT_MS)
+    match = re.search(
+        r"x ([\d.]+) m, y ([\d.]+) m\s+Rotation: (\d+)°", location.inner_text()
+    )
+    assert match is not None
+    x_m, y_m, rot = (float(v) for v in match.groups())
+    assert abs(x_m - float(truth["x_m"])) < 0.5
+    assert abs(y_m - float(truth["y_m"])) < 0.5
+    assert abs((rot - float(truth["heading_deg"]) + 180) % 360 - 180) <= 3
+    expect(page.locator("#pair-view")).to_contain_text("Photo candidates: 1/")
+
+
+def test_stream_lock_hides_the_example_gallery(page: Page, survey_app_url: str):
+    # An example click starts a solve, so it is locked like the upload. Left
+    # clickable mid-stream, it queued a second solve, and the first stream's
+    # unlock step re-enabled every control while that second solve ran.
+    survey = views.UI_COPY["survey"]
+    page.goto(survey_app_url)
+    gallery = page.locator("#examples-santa_farm")
+    solve_btn = page.get_by_role("button", name=survey.solve_button)
+    gallery.locator("img").first.click()
+    # One poll reads both, so a fast solve cannot slip between two expects.
+    page.wait_for_function(
+        """(name) => {
+          const btn = [...document.querySelectorAll('button')].find(
+            b => b.innerText.trim() === name);
+          const g = document.querySelector('#examples-santa_farm');
+          return btn && btn.disabled && (!g || !g.checkVisibility());
+        }""",
+        arg=survey.solve_button,
+        timeout=UNLOCK_TIMEOUT_MS,
+    )
+    expect(page.locator("#location")).to_contain_text(
+        "Map position:", timeout=SOLVE_TIMEOUT_MS
+    )
+    expect(solve_btn).to_be_enabled(timeout=UNLOCK_TIMEOUT_MS)
+    expect(gallery).to_be_visible()
+
+
+def _open_settings_survey(page: Page) -> None:
+    page.locator("#settings").get_by_role(
+        "button", name=re.compile("^Settings")
+    ).click()
+    expect(page.get_by_label("Show diagnostic panels", exact=True)).to_be_visible()
+
+
+def _expect_survey_controls(page: Page) -> None:
+    survey = views.UI_COPY["survey"]
+    expect(page.locator("#location")).to_have_text(survey.prompt_upload)
+    expect(page.get_by_role("button", name=survey.solve_button)).to_be_visible()
+    expect(page.locator("#examples-santa_farm")).to_be_visible()
+    expect(page.get_by_label("Multipiece mode (batch)", exact=True)).to_be_hidden()
+    expect(page.get_by_label("Show grid on template", exact=True)).to_be_hidden()
+
+
+def test_full_app_opens_on_the_farm_survey_and_switches_to_a_puzzle_and_back(
+    page: Page, full_app_url: str
+):
+    jigsaw = views.UI_COPY["jigsaw"]
+    page.goto(full_app_url)
+    _open_settings(page)
+    expect(page.get_by_label("Template", exact=True)).to_have_value(
+        "Santa's Christmas tree farm (aerial survey)"
+    )
+    _expect_survey_controls(page)
+
+    _choose(page, "Template", "Grass Puzzle")
+    expect(page.locator("#location")).to_have_text(jigsaw.prompt_upload)
+    expect(page.get_by_role("button", name=jigsaw.solve_button)).to_be_visible()
+    expect(page.locator("#examples-santa_farm")).to_be_hidden()
+    expect(page.get_by_label("Multipiece mode (batch)", exact=True)).to_be_visible()
+
+    _choose(page, "Template", "Santa's Christmas tree farm (aerial survey)")
+    _expect_survey_controls(page)

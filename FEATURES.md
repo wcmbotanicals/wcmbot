@@ -81,7 +81,37 @@ a print-ready PNG to lay pieces on:
 - Rotation 0/180 (the matching grid does not transpose) and custom output
   paths; `--list` shows the registered templates
 
-### 4. Correctness gate
+### 4. Survey mode
+
+A survey template (`"kind": "survey"` in the registry) is an overhead map of a
+site, and the uploads are close-up photos of it (for example from a drone
+flying low over a field or plantation):
+
+- **Any heading**: the photo is matched across the full circle, then refined
+  to 1°
+- **Declared scale**: the registry gives the map's ground resolution
+  (`gsd_m_per_px`) and the photos' (`photo_gsd_m_per_px`): one value, searched
+  within ±10 % (plus a ±5 % refine), or a `[min, max]` range for photos flown
+  at different heights; the footprint size reports the height found
+- **Lighting-robust**: grayscale local normalisation on both sides cancels
+  exposure, white-balance and shading differences between an old survey and
+  today's photos
+- **Metric output**: map position in metres and pixels, rotation, footprint
+  size, and the lead over the next candidate; the footprint quad is drawn on
+  the map
+- **Example photos** under the upload (registry `example_photos`), placed by
+  one click
+- `--templates santa_farm` serves a survey-only app
+
+The bundled `santa_farm` map is a synthetic Christmas-tree farm (140 × 95 m at
+10 cm/px), and it is the template the app opens on. Its drone photos were flown
+at different heights (0.36–0.74 cm/px, footprints from 8.6 × 5.7 m to
+17.7 × 11.8 m) and it declares 0.3–0.8 cm/px. On 36 such photos the search
+placed 36/36 within 0.5 m (median 0.10 m, angle error ≤ 1.3°, 2.5 s each on a
+laptop CPU). `eval/data/surveys.csv` holds the ground truth for the shipped
+examples. The jigsaw gate does not include survey photos.
+
+### 5. Correctness gate
 
 Ground truth (73 labelled cases: 20 singles + two multipiece grids) is frozen
 under `eval/` and enforced by `python -m eval.harness` + `pytest`. The gate is
@@ -92,13 +122,15 @@ an aggregate ratchet with per-grid floors and a per-piece score anchor — see
 
 - `media/templates/templates.json` — template registry: grid dims, border
   crop, default rotation, `export_width_cm`, and per-template
-  `matcher_overrides` (e.g. the `grid_cal_*` die-cut calibration)
+  `matcher_overrides` (e.g. the `grid_cal_*` die-cut calibration). Survey
+  entries set `kind`, both ground resolutions and `example_photos` instead of
+  a grid
 - `wcmbot/config.py::MatcherConfig` — the typed matcher configuration; all
   overrides go through one flat dict channel (`build_matcher_config`), unknown
   keys raise. No environment-variable tuning exists.
 - App flags: `--accessible` (LAN), `--gpu` (Torch correlation backend — the
   parity-checked GPU seam; measured slower than the OpenCV CPU path on
-  current hardware)
+  current hardware), `--templates ID ...` (offer only these templates)
 
 ## Deployment
 

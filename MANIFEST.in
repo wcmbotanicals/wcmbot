@@ -2,3 +2,7 @@ include media/muspan_logo.png
 include media/templates/templates.json
 include media/templates/grass_puzzle.png
 include media/templates/maze_puzzle.png
+include media/templates/santa_farm.png
+include media/surveys/santa_farm/drone_photo_1.jpg
+include media/surveys/santa_farm/drone_photo_2.jpg
+include media/surveys/santa_farm/drone_photo_3.jpg

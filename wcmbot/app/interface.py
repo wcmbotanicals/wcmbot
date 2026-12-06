@@ -114,16 +114,28 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
     """Assemble the app around a runtime (registry + config overrides)."""
     registry = runtime.registry
     initial_id = registry.default_template_id
-    initial_rotation = registry.get(initial_id).default_rotation
+    initial_spec = registry.get(initial_id)
+    initial_rotation = initial_spec.default_rotation
+    initial_kind = initial_spec.kind
+    jigsaw_initial = initial_kind == "jigsaw"
+    copy = views.UI_COPY[initial_kind]
+    multipiece_initial = MULTIPIECE_DEFAULT and jigsaw_initial
     _, initial_template = runtime.prepared(initial_id, initial_rotation)
-    initial_view = views.template_view(initial_template, SHOW_GRID_DEFAULT, None)
+    initial_view = views.template_view(
+        initial_template, SHOW_GRID_DEFAULT and jigsaw_initial, None
+    )
+    survey_examples = [
+        spec
+        for spec in registry.templates.values()
+        if spec.kind == "survey" and spec.example_photos
+    ]
 
     # Gradio 6: the theme is a launch() parameter — main.py passes it there.
     with gr.Blocks(
-        title=f"🧩 WCMBot v{__version__}",
+        title=f"{copy.title_emoji} WCMBot v{__version__}",
         delete_cache=(CACHE_DELETE_INTERVAL_SECONDS, CACHE_MAX_AGE_SECONDS),
     ) as demo:
-        gr.Markdown(views.header_markdown(__version__))
+        header_md = gr.Markdown(views.header_markdown(__version__, initial_kind))
 
         # Random advertisement banner per session (key feature).
         ad_banner = gr.HTML()
@@ -134,24 +146,40 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
 
         with gr.Row():
             with gr.Column(scale=1):
-                gr.Markdown("### Upload puzzle piece(s)")
+                upload_heading = gr.Markdown(copy.upload_heading)
                 piece_input = gr.Image(
-                    label="Puzzle piece photo",
+                    label=copy.upload_label,
                     type="filepath",
                     image_mode=None,
                     sources=["upload", "clipboard"],
                     height=300,
                     elem_id="piece-input",
                 )
+                # One example gallery per survey template, shown while it is selected.
+                example_columns: list[gr.Column] = []
+                example_loads = []
+                for spec in survey_examples:
+                    with gr.Column(
+                        visible=spec.template_id == initial_id,
+                        elem_id=f"examples-{spec.template_id}",
+                    ) as column:
+                        examples = gr.Examples(
+                            examples=[[str(path)] for path in spec.example_photos],
+                            inputs=[piece_input],
+                            label="Example photos (click to try)",
+                            examples_per_page=len(spec.example_photos),
+                        )
+                    example_columns.append(column)
+                    example_loads.append(examples.load_input_event)
                 overview_header = gr.Markdown(
-                    "### Multipiece overview (numbered)", visible=MULTIPIECE_DEFAULT
+                    "### Multipiece overview (numbered)", visible=multipiece_initial
                 )
                 overview_img = gr.Image(
                     label="Detected pieces",
                     type="numpy",
                     interactive=False,
                     height=300,
-                    visible=MULTIPIECE_DEFAULT,
+                    visible=multipiece_initial,
                     elem_id="overview",
                 )
                 with gr.Accordion("Settings", open=False, elem_id="settings"):
@@ -159,10 +187,13 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                         label="Template",
                         choices=registry.choices(),
                         value=initial_id,
+                        # A single-template launch (--templates) has nothing to choose.
+                        visible=len(registry.templates) > 1,
                     )
                     multipiece_cb = gr.Checkbox(
                         label="Multipiece mode (batch)",
-                        value=MULTIPIECE_DEFAULT,
+                        value=multipiece_initial,
+                        visible=jigsaw_initial,
                         info=(
                             "Detect every piece in the upload and solve each in "
                             "sequence. Uncheck for a single-piece photo."
@@ -172,6 +203,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                         label="Template rotation (degrees)",
                         choices=list(TEMPLATE_ROTATIONS),
                         value=initial_rotation,
+                        visible=jigsaw_initial,
                         info=(
                             "Rotate the template to match how the physical "
                             "puzzle is laid out (0/180 — the matching grid "
@@ -181,6 +213,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                     show_grid_cb = gr.Checkbox(
                         label="Show grid on template",
                         value=SHOW_GRID_DEFAULT,
+                        visible=jigsaw_initial,
                         info="Grid lines with row/column numbers.",
                     )
                     diag_cb = gr.Checkbox(
@@ -191,19 +224,17 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                             "(batch mode shows the overview and pairs instead)."
                         ),
                     )
-                solve_btn = gr.Button(
-                    "🔍 Find piece location", variant="primary", size="lg"
-                )
+                solve_btn = gr.Button(copy.solve_button, variant="primary", size="lg")
 
             with gr.Column(scale=1):
                 gr.Markdown("### Inferred placement")
                 location_md = gr.Markdown(
-                    views.PROMPT_UPLOAD,
-                    height=LOCATION_TABLE_HEIGHT_PX if MULTIPIECE_DEFAULT else None,
+                    copy.prompt_upload,
+                    height=LOCATION_TABLE_HEIGHT_PX if multipiece_initial else None,
                     elem_id="location",
                 )
                 summary_md = gr.Markdown(views.PROMPT_DETAILS, elem_id="summary")
-                gr.Markdown("### Template")
+                template_heading = gr.Markdown(copy.template_heading)
                 template_img = gr.Image(
                     value=initial_view,
                     type="numpy",
@@ -223,7 +254,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
             return gr.update() if current is None else current
 
         with gr.Column(elem_id="pair-view"):
-            gr.Markdown("### Placement confirmations (piece vs matched region)")
+            confirmations_heading = gr.Markdown(copy.confirmations_heading)
 
             @gr.render(
                 inputs=[session],
@@ -360,40 +391,67 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
         #   disabled until a page reload. An upload Gradio's image
         #   preprocessing cannot decode fails the transcode step (the first to
         #   take it as input), whose only output shows no error, so that
-        #   step's `.failure` also reports it on the session.
+        #   step's `.failure` also reports it on the session;
+        # - an example click starts a solve too, so the lock hides the example
+        #   galleries (a gallery has no interactive switch). Left clickable, an
+        #   example clicked mid-stream queued a second solve, and the first
+        #   stream's unlock step then re-enabled every control while that second
+        #   solve ran (browser-measured).
         stream_locked = [piece_input, solve_btn, template_dd, rotation_dd, show_grid_cb]
+        lock_outputs = [*stream_locked, *example_columns]
+
+        def _galleries(template_id: str | None) -> list:
+            """Each survey template's example gallery: shown while its template is
+            selected (``None`` hides them all, for the stream lock)."""
+            return [
+                gr.update(visible=s.template_id == template_id) for s in survey_examples
+            ]
 
         def _begin_stream() -> list:
             return [
                 *(gr.update(interactive=False) for _ in stream_locked),
+                *_galleries(None),
                 None,
             ]
 
-        def _end_stream() -> list:
-            return [gr.update(interactive=True) for _ in stream_locked]
-
-        def _finish_stream(current_session, *frame) -> list:
+        def _end_stream(template_id: str) -> list:
             return [
-                *_end_stream(),
-                *callbacks.global_views(runtime, current_session, *frame),
+                *(gr.update(interactive=True) for _ in stream_locked),
+                *_galleries(template_id),
+            ]
+
+        def _finish_stream(current_session, template_id, *frame) -> list:
+            return [
+                *_end_stream(template_id),
+                *callbacks.global_views(runtime, current_session, template_id, *frame),
             ]
 
         def _displayable_upload(piece_path: str | None):
             jpeg = callbacks.browser_displayable_upload(piece_path)
             return gr.update() if jpeg is None else jpeg
 
-        def _reject_upload(*frame) -> list:
-            return [*_end_stream(), *callbacks.reject_upload(runtime, *frame)]
+        def _reject_upload(multipiece, template_id, *frame) -> list:
+            rejected = callbacks.reject_upload(runtime, multipiece, template_id, *frame)
+            return [*_end_stream(template_id), *rejected]
 
-        def _fail_solve(current_session, *frame) -> list:
-            failed = callbacks.fail_solve(runtime, current_session, *frame)
-            return [*_end_stream(), *failed]
+        def _fail_solve(current_session, multipiece, template_id, *frame) -> list:
+            failed = callbacks.fail_solve(
+                runtime, current_session, multipiece, template_id, *frame
+            )
+            return [*_end_stream(template_id), *failed]
 
         solve_fn = partial(callbacks.solve, runtime)
-        for trigger in (piece_input.upload, solve_btn.click):
+        # Clicking an example photo loads it into the upload box; it then solves exactly
+        # like an upload (same lock, transcode and stream steps).
+        triggers = [
+            piece_input.upload,
+            solve_btn.click,
+            *(e.then for e in example_loads),
+        ]
+        for trigger in triggers:
             transcoding = trigger(
                 fn=_begin_stream,
-                outputs=[*stream_locked, session],
+                outputs=[*lock_outputs, session],
                 api_visibility="private",
                 concurrency_id=SOLVE_CONCURRENCY_ID,
                 concurrency_limit=1,
@@ -408,7 +466,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
             transcoding.failure(
                 fn=_reject_upload,
                 inputs=[multipiece_cb, template_dd, rotation_dd, show_grid_cb],
-                outputs=[*stream_locked, *outputs],
+                outputs=[*lock_outputs, *outputs],
                 queue=False,
                 api_visibility="private",
             )
@@ -424,7 +482,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
             solving.then(
                 fn=_finish_stream,
                 inputs=[session, template_dd, rotation_dd, show_grid_cb],
-                outputs=[*stream_locked, location_md, summary_md, template_img],
+                outputs=[*lock_outputs, location_md, summary_md, template_img],
                 queue=False,
                 api_visibility="private",
             )
@@ -437,18 +495,48 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
                     rotation_dd,
                     show_grid_cb,
                 ],
-                outputs=[*stream_locked, *outputs],
+                outputs=[*lock_outputs, *outputs],
                 queue=False,
                 api_visibility="private",
             )
 
+        def _kind_updates(template_id: str) -> list:
+            """Wording and control visibility for the selected template's kind."""
+            spec = registry.get(template_id)
+            jigsaw = spec.kind == "jigsaw"
+            ui = views.UI_COPY[spec.kind]
+            return [
+                gr.update(value=views.header_markdown(__version__, spec.kind)),
+                gr.update(value=ui.upload_heading),
+                gr.update(label=ui.upload_label),
+                gr.update(value=ui.solve_button),
+                gr.update(value=MULTIPIECE_DEFAULT and jigsaw, visible=jigsaw),
+                gr.update(visible=jigsaw),
+                gr.update(value=ui.confirmations_heading),
+                gr.update(value=ui.template_heading),
+                *_galleries(template_id),
+            ]
+
+        kind_outputs = [
+            header_md,
+            upload_heading,
+            piece_input,
+            solve_btn,
+            multipiece_cb,
+            show_grid_cb,
+            confirmations_heading,
+            template_heading,
+            *example_columns,
+        ]
+
         def _on_template_change(template_id: str, show_grid: bool):
             spec = registry.get(template_id)
             return (
-                gr.update(value=spec.default_rotation),
+                gr.update(value=spec.default_rotation, visible=spec.kind == "jigsaw"),
                 *callbacks.reset_session(
                     runtime, template_id, spec.default_rotation, show_grid
                 ),
+                *_kind_updates(template_id),
             )
 
         def _on_rotation_change(template_id: str, rotation: int, show_grid: bool):
@@ -459,7 +547,7 @@ def build_interface(runtime: AppRuntime) -> gr.Blocks:
         template_dd.change(
             fn=_on_template_change,
             inputs=[template_dd, show_grid_cb],
-            outputs=[rotation_dd, *outputs],
+            outputs=[rotation_dd, *outputs, *kind_outputs],
             api_visibility="private",
         )
         rotation_dd.change(

@@ -10,6 +10,10 @@ RUNTIME_MEDIA = (
     Path("media/templates/templates.json"),
     Path("media/templates/grass_puzzle.png"),
     Path("media/templates/maze_puzzle.png"),
+    Path("media/templates/santa_farm.png"),
+    Path("media/surveys/santa_farm/drone_photo_1.jpg"),
+    Path("media/surveys/santa_farm/drone_photo_2.jpg"),
+    Path("media/surveys/santa_farm/drone_photo_3.jpg"),
 )
 
 cmdclass = versioneer.get_cmdclass()

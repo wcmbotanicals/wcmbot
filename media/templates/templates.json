@@ -1,5 +1,5 @@
 {
-  "default_template": "grass_puzzle",
+  "default_template": "santa_farm",
   "templates": [
     {
       "id": "maze_puzzle",
@@ -40,6 +40,20 @@
         "grid_cal_pitch_x": 0.9939,
         "grid_cal_pitch_y": 0.991
       }
+    },
+    {
+      "id": "santa_farm",
+      "label": "Santa's Christmas tree farm (aerial survey)",
+      "kind": "survey",
+      "template_path": "media/templates/santa_farm.png",
+      "gsd_m_per_px": 0.1,
+      "photo_gsd_m_per_px": [0.003, 0.008],
+      "default_rotation": 0,
+      "example_photos": [
+        "media/surveys/santa_farm/drone_photo_1.jpg",
+        "media/surveys/santa_farm/drone_photo_2.jpg",
+        "media/surveys/santa_farm/drone_photo_3.jpg"
+      ]
     }
   ]
 }

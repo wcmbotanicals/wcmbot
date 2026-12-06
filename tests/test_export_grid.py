@@ -111,6 +111,12 @@ def test_export_fade_lightens_the_sheet(tmp_path):
     assert means[0] < means[1] < means[2]
 
 
+def test_export_refuses_survey_maps(tmp_path):
+    with pytest.raises(ValueError, match="no piece grid"):
+        export_template_grid("santa_farm", dpi=20, output_path=tmp_path / "x.png")
+    assert not (tmp_path / "x.png").exists()
+
+
 def test_export_rejects_quarter_turn_rotation(tmp_path):
     with pytest.raises(ValueError, match="rotation"):
         export_template_grid(
