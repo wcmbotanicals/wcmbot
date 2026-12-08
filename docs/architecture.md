@@ -99,10 +99,12 @@ Each concern has one owner; consumers never re-spell it.
 - **`Match`**: `score, rot, scale, tl, br, center, row, col, contours`
   (`row`/`col` 1-indexed), plus `angle_deg` for survey matches (any angle,
   clockwise; `rot` then holds the nearest quarter turn and `contours` the
-  footprint quad).
+  footprint: the frame's quad, or a shaped photo's outline).
 - **`MatchPayload`**: `template_rgb, template_field, piece_rgb, piece_mask,
   piece_field, matches, tabs_x, tabs_y, deskew_deg, kind, gsd_m_per_px`. Tabs
   are always present (0 for survey photos); viz treats `*_field` as opaque.
+  A survey photo's `piece_mask` is 255 over its opaque part (all of a photo
+  without transparency).
   `kind` is `"jigsaw"` or `"survey"`; summaries, placement pairs and the app's
   wording branch on it.
 - **`PreparedTemplate`**: `rgb, grid` (+ `.shape`, `prep_key`); immutable,
@@ -177,7 +179,7 @@ Don't re-open these without new evidence; recover deleted code from git.
 | Input cap | 6 MP | ≤ 2 MP breaks crowded-grid detection; 3–4 MP nudge `maze_piece_5` below the .02 margin rule; 37.5 MP uncapped: 2.3 s + 3.0 GiB vs 0.48 s + 0.4 GiB |
 | Speck floor | 0.25 × area-weighted median region | a frame-fraction floor detected zero pieces on a 112-piece photo |
 | Torch backend | parity-checked seam, not default | 2.5 s/piece on MPS vs 0.8 s OpenCV CPU |
-| Survey matching | local normalisation (σ 0.8 m) + masked CCOEFF, full-circle coarse sweep at half resolution over the declared photo-resolution range + full-resolution 1° refine: 36/36 synthetic farm photos within 0.5 m across a twofold range of flying heights, 2.5 s each | SIFT + MAGSAC on the photo resized to map scale (too few keypoints on round crowns, repeated rows); σ 0.5 m 27/36 vs 30/36 coarse-only |
+| Survey matching | local normalisation (σ 0.8 m) + masked CCOEFF, full-circle coarse sweep at half resolution over the declared photo-resolution range + full-resolution 1° refine: 36/36 synthetic farm photos within 0.5 m across a twofold range of flying heights, 2.5 s each. A shaped photo (alpha) masks both its normalisation and the match: 34/36 of the same photos cut to a jigsaw-piece shape | SIFT + MAGSAC on the photo resized to map scale (too few keypoints on round crowns, repeated rows); σ 0.5 m 27/36 vs 30/36 coarse-only; a shaped photo's transparent part read as image (35-63 m off), or masked in the match but not the normalisation (72-86 m off) |
 
 Also measured and not helpful for the maze singles: high-pass fields, colour
 CCORR, a 2× field, masked matchTemplate, core-only masks.

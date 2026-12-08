@@ -502,13 +502,21 @@ def rotate_masked_piece(
 # multipiece overview + stacking
 # --------------------------------------------------------------------------- #
 def rotate_photo(
-    photo_rgb: np.ndarray, angle_deg: float, *, background: int = PIECE_BG_GRAY
+    photo_rgb: np.ndarray,
+    photo_mask: np.ndarray,
+    angle_deg: float,
+    *,
+    background: int = PIECE_BG_GRAY,
 ) -> np.ndarray:
     """A survey photo turned clockwise by ``angle_deg`` onto the map's orientation, on a
-    neutral backdrop (the survey half of the placement-confirmation pair)."""
+    neutral backdrop (the survey half of the placement-confirmation pair). Pixels
+    outside ``photo_mask`` (a shaped photo's transparent part) show the backdrop."""
+    shown = np.full_like(photo_rgb, background)
+    fg = photo_mask > 0
+    shown[fg] = photo_rgb[fg]
     matrix, (nw, nh) = rotate_expand_matrix(photo_rgb.shape[:2], angle_deg)
     return cv2.warpAffine(
-        photo_rgb,
+        shown,
         matrix,
         (nw, nh),
         flags=cv2.INTER_LINEAR,
@@ -659,7 +667,9 @@ def render_placement_pair(payload: MatchPayload, match_index: int) -> np.ndarray
     paying for a full-template copy."""
     match = payload.matches[payload.clamp_index(match_index)]
     if payload.kind == "survey":
-        piece_rotated = rotate_photo(payload.piece_rgb, match.angle_deg or 0.0)
+        piece_rotated = rotate_photo(
+            payload.piece_rgb, payload.piece_mask, match.angle_deg or 0.0
+        )
     else:
         piece_rotated = rotate_masked_piece(
             payload.piece_rgb, payload.piece_mask, match.rot

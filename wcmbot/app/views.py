@@ -81,6 +81,7 @@ def header_markdown(version: str, kind: str = "jigsaw") -> str:
 
             **Features:**
             - **Any heading**: the photo is matched at every rotation
+            - **Any shape**: the transparent part of a PNG or WebP is ignored
             - **Metric output**: map position and footprint in metres
             - **Placement confirmation**: the photo, turned north-up, beside its region
             - **Candidate cycling** when several placements score closely
