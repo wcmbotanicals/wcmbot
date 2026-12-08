@@ -24,7 +24,7 @@ import pillow_heif
 from PIL import Image, UnidentifiedImageError
 
 from ..config import MatcherConfig
-from ..imaging import is_heif, load_bgr
+from ..imaging import is_heif, load_bgr, load_photo
 from ..multipiece import find_multipiece_regions, iter_region_crops
 from ..payload import PreparedTemplate
 from ..pipeline import find_piece, prepare_registered_template
@@ -212,12 +212,15 @@ def solve(
         return
 
     cfg, template = runtime.prepared(template_id, rotation)
+    spec = runtime.registry.get(template_id)
     session = SolveSession(multipiece=bool(multipiece))
     start = time.perf_counter()
 
     try:
         validate_upload(piece_path)
-        image_bgr = load_bgr(piece_path)
+        # A survey photo keeps its transparency: it gives the photo its shape.
+        load = load_photo if spec.kind == "survey" else load_bgr
+        image_bgr = load(piece_path)
     except Exception:
         logger.exception("Upload validation or decode failed")
         session.error = "Could not read the upload. Check its format and size."
@@ -225,7 +228,6 @@ def solve(
         yield render_outputs(runtime, session, template_id, rotation, show_grid)
         return
 
-    spec = runtime.registry.get(template_id)
     if spec.kind == "survey":
         # One photo per upload: the multipiece setting does not apply to survey maps.
         session.multipiece = False

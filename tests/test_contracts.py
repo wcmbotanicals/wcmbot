@@ -26,6 +26,7 @@ from wcmbot.imaging import (
     is_heif,
     limit_pixels,
     load_bgr,
+    load_photo,
     rotate_expand_matrix,
     rotate_quadrant,
     to_bgr,
@@ -267,6 +268,29 @@ def test_load_bgr_decodes_heic_by_signature_not_extension(tmp_path, write_heic):
     jpeg = tmp_path / "plain.jpg"
     cv2.imwrite(str(jpeg), image)
     assert not is_heif(str(jpeg))
+
+
+def test_load_photo_keeps_transparency_and_drops_an_opaque_alpha(tmp_path):
+    image = _gradient_bgr()
+    alpha = np.full(image.shape[:2], 255, np.uint8)
+    alpha[:, : image.shape[1] // 3] = 0
+    shaped = tmp_path / "shaped.png"
+    cv2.imwrite(str(shaped), np.dstack([image, alpha]))
+    out = load_photo(str(shaped))
+    assert out.shape == (*image.shape[:2], 4) and out.dtype == np.uint8
+    assert np.array_equal(out[..., :3], load_bgr(str(shaped)))
+    assert np.array_equal(out[..., 3], alpha)
+
+    deep = tmp_path / "shaped16.png"
+    cv2.imwrite(str(deep), np.dstack([image, alpha]).astype(np.uint16) * 257)
+    assert np.array_equal(load_photo(str(deep))[..., 3], alpha)
+
+    opaque = tmp_path / "opaque.png"
+    cv2.imwrite(str(opaque), np.dstack([image, np.full_like(alpha, 255)]))
+    jpeg = tmp_path / "photo.jpg"
+    cv2.imwrite(str(jpeg), image)
+    for path in (opaque, jpeg):
+        assert load_photo(str(path)).shape == image.shape
 
 
 def test_limit_pixels_caps_area_and_keeps_aspect():

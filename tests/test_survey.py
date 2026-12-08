@@ -247,6 +247,78 @@ def test_find_photo_payload_contract(site):
     assert "Grid" not in summary and "Row" not in summary
 
 
+def _cut_to_ellipse(photo: np.ndarray, behind: np.ndarray) -> np.ndarray:
+    """The photo as BGRA, transparent outside a centred ellipse, ``behind`` there."""
+    h, w = photo.shape[:2]
+    alpha = np.zeros((h, w), np.uint8)
+    axes = (round(0.45 * w), round(0.45 * h))
+    cv2.ellipse(alpha, (w // 2, h // 2), axes, 0, 0, 360, 255, -1, cv2.LINE_AA)
+    shaped = np.dstack([photo, alpha])
+    hidden = alpha == 0
+    shaped[hidden, :3] = behind[hidden]
+    return shaped
+
+
+def test_find_photo_ignores_a_shaped_photos_transparent_part(site):
+    """A photo with an alpha channel is matched on its opaque part only, whatever
+    lies behind the transparent part, and its footprint follows its outline."""
+    trees, waves, template, cfg = site
+    centre_m, heading_deg = (25.0, 17.0), 118.0
+    photo = _render_photo(trees, waves, centre_m, heading_deg, PHOTO_GSD, seed=3)
+    rng = np.random.default_rng(0)
+    backdrops = {
+        "white": np.full_like(photo, 255),
+        "noise": rng.integers(0, 256, photo.shape, dtype=np.uint8),
+    }
+    centre_px, corners_px = _truth_px(centre_m, heading_deg, PHOTO_GSD)
+    placed = {}
+    for name, behind in backdrops.items():
+        payload = find_photo(_cut_to_ellipse(photo, behind), template, cfg)
+        best = payload.matches[0]
+        assert math.dist(best.center, centre_px) < 1.5, name
+        angle_err = (best.angle_deg - heading_deg + 180) % 360 - 180
+        assert abs(angle_err) <= 2.0, name
+        assert best.score - payload.matches[1].score > 0.1, name
+        placed[name] = best
+
+        # The footprint is the ellipse, inside the photo's frame on the map.
+        (outline,) = best.contours
+        assert len(outline) > 8
+        w, h = PHOTO_PX
+        ellipse_px = math.pi * (0.45 * w) * (0.45 * h) * (PHOTO_GSD / MAP_GSD) ** 2
+        assert cv2.contourArea(outline.astype(np.float32)) == pytest.approx(
+            ellipse_px, rel=0.08
+        )
+        frame = corners_px.astype(np.float32).reshape(-1, 1, 2)
+        for x, y in outline:
+            assert cv2.pointPolygonTest(frame, (float(x), float(y)), True) > -1.5
+
+        # The display copy carries the shape: backdrop corners, opaque middle.
+        assert payload.piece_mask[0, 0] == 0 and payload.piece_mask[-1, -1] == 0
+        ph, pw = payload.piece_mask.shape
+        assert payload.piece_mask[ph // 2, pw // 2] == 255
+        assert set(np.unique(payload.piece_mask)) == {0, 255}
+    assert math.dist(placed["white"].center, placed["noise"].center) < 0.5
+
+
+def test_find_photo_treats_an_opaque_alpha_channel_as_a_full_frame(site):
+    trees, waves, template, cfg = site
+    photo = _render_photo(trees, waves, (20.0, 15.0), 200.0, PHOTO_GSD)
+    opaque = np.dstack([photo, np.full(photo.shape[:2], 255, np.uint8)])
+    payload = find_photo(opaque, template, cfg)
+    assert (payload.piece_mask == 255).all()
+    assert payload.matches[0].contours[0].shape == (4, 2)
+
+
+def test_find_photo_rejects_a_photo_with_almost_nothing_opaque(site):
+    *_, template, cfg = site
+    photo = np.full((300, 400, 4), 120, np.uint8)
+    photo[..., 3] = 0
+    photo[140:160, 190:210, 3] = 255  # 20 px across: one map pixel
+    with pytest.raises(ValueError, match="opaque part covers only"):
+        find_photo(photo, template, cfg)
+
+
 def test_find_photo_rejects_a_photo_too_coarse_for_the_map(site):
     *_, template, _ = site
     # Declared 1 cm/px on a 10 cm/px map: a 100 px photo spans 10 map pixels.

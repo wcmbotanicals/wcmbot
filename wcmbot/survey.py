@@ -1,16 +1,19 @@
 """Survey mode: place a close-up photo (e.g. a drone shot) on a coarse overhead map.
 
 The jigsaw path finds a die-cut piece on its box-lid image. Survey mode solves the
-same "where does this patch come from?" problem for rectangular photos that fill
-their frame:
+same "where does this patch come from?" problem for photos that fill their frame,
+or that carry their own shape as transparency:
 
 - no segmentation or corner normalisation (the photo *is* the pattern);
+- a photo of any shape: a transparent part (a PNG or WebP alpha channel) is
+  masked out of the normalisation and the match, and the footprint follows the
+  opaque part's outline;
 - any rotation (a drone's heading is arbitrary), so the search sweeps the full circle;
 - scale comes from the template's declared ground resolutions: ``gsd_m_per_px`` of
   the map, and ``photo_gsd_m_per_px`` of the photos, either one value (searched
   within +/-10 %) or a ``[min, max]`` range for photos flown at different heights;
-- the result is the photo's footprint on the map: a rotated quadrilateral, reported
-  in pixels and metres.
+- the result is the photo's footprint on the map: a rotated quadrilateral (or the
+  outline of a shaped photo), reported in pixels and metres.
 
 Representation: grayscale **local normalisation** (subtract a Gaussian local mean,
 divide by the local standard deviation) on both sides, matched with masked
@@ -32,6 +35,13 @@ overhead survey:
   within 0.5 m, median error 0.10 m, angle error <= 1.3°, lead over the runner-up
   >= 0.04, 2.5 s per photo on a laptop CPU. A full-resolution coarse sweep gave the
   same placements at 12 s per photo.
+- the same 36 photos cut to a jigsaw-piece shape (a square body 60 % of the
+  photo's width, 54 % of its area), white behind a transparent cut: 34/36 within
+  0.5 m, median error 0.08 m, 2.7 s per photo. The two misses are the photos
+  whose uncut lead is narrowest (0.04 and 0.08). Treating the transparent part
+  as image instead (a white, grey or black backdrop) placed the photo tried
+  35-63 m off: the cut edge dominates the match. Masking the match but not the
+  normalisation placed all four photos tried 72-86 m off.
 """
 
 from __future__ import annotations
@@ -67,6 +77,12 @@ _COARSE_DOWNSAMPLE = 2
 _ROI_PAD_PX = 6
 _PER_COMBO_PEAKS = 3
 _MIN_PATTERN_PX = 12
+# A map pixel of a shaped photo is matched only when this much of it is opaque, so
+# whatever lies behind a transparent part never blends in (the jigsaw-shaped photos
+# in the module docstring were measured at this value).
+_OPAQUE_MIN = 0.99
+# A shaped photo's outline is simplified to within this many map pixels.
+_OUTLINE_TOLERANCE_PX = 0.25
 # The displayed photo is capped so placement pairs stay light in session state.
 _DISPLAY_MAX_SIDE = 1200
 
@@ -146,13 +162,25 @@ class SurveyConfig:
         return _NORM_SIGMA_M / self.gsd_m_per_px
 
 
-def local_normalize(gray: np.ndarray, sigma: float) -> np.ndarray:
-    """Zero local mean, unit local standard deviation (float32)."""
+def local_normalize(
+    gray: np.ndarray, sigma: float, mask: np.ndarray | None = None
+) -> np.ndarray:
+    """Zero local mean, unit local standard deviation (float32).
+
+    The local statistics are Gaussian-weighted averages over the pixels inside
+    ``mask`` (1 inside, 0 outside; every pixel when ``None``), and the result is 0
+    outside it: a shaped photo's surroundings never reach its field.
+    """
     g = gray.astype(np.float32)
-    mean = cv2.GaussianBlur(g, (0, 0), sigma)
-    d = g - mean
-    std = np.sqrt(cv2.GaussianBlur(d * d, (0, 0), sigma) + 1.0)
-    return d / std
+    if mask is None:
+        mean = cv2.GaussianBlur(g, (0, 0), sigma)
+        d = g - mean
+        return d / np.sqrt(cv2.GaussianBlur(d * d, (0, 0), sigma) + 1.0)
+    m = mask.astype(np.float32)
+    weight = np.maximum(cv2.GaussianBlur(m, (0, 0), sigma), 1e-6)
+    mean = cv2.GaussianBlur(g * m, (0, 0), sigma) / weight
+    d = (g - mean) * m
+    return d / np.sqrt(cv2.GaussianBlur(d * d, (0, 0), sigma) / weight + 1.0)
 
 
 def _gray(rgb: np.ndarray) -> np.ndarray:
@@ -180,8 +208,12 @@ class SurveyEngine:
         )
         self.coarse_field = _immutable_array(_shrink(self.field))
 
-    def photo_pattern(self, photo_rgb: np.ndarray) -> np.ndarray:
-        """The photo at map scale, locally normalised (payload ``piece_field``)."""
+    def photo_pattern(
+        self, photo_rgb: np.ndarray, alpha: np.ndarray | None = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """The photo at map scale, locally normalised (payload ``piece_field``), and
+        the uint8 0/1 mask of the map pixels it covers: all of them for a photo that
+        fills its frame, the opaque ones for a shaped photo (``alpha``)."""
         h, w = photo_rgb.shape[:2]
         s = self.cfg.scale
         size = (max(1, round(w * s)), max(1, round(h * s)))
@@ -191,10 +223,21 @@ class SurveyEngine:
                 "template's photo_gsd_m_per_px"
             )
         small = cv2.resize(photo_rgb, size, interpolation=cv2.INTER_AREA)
-        return local_normalize(_gray(small), self.cfg.sigma_px)
+        if alpha is None:
+            mask = np.ones(small.shape[:2], np.uint8)
+            return local_normalize(_gray(small), self.cfg.sigma_px), mask
+        opaque = cv2.resize(
+            alpha.astype(np.float32) / 255.0, size, interpolation=cv2.INTER_AREA
+        )
+        mask = (opaque >= _OPAQUE_MIN).astype(np.uint8)
+        if int(mask.sum()) < _MIN_PATTERN_PX**2:
+            raise ValueError(
+                f"the photo's opaque part covers only {int(mask.sum())} map pixels"
+            )
+        return local_normalize(_gray(small), self.cfg.sigma_px, mask), mask
 
     @staticmethod
-    def _warp(pattern: np.ndarray, angle: float, scale: float):
+    def _warp(pattern: np.ndarray, mask: np.ndarray, angle: float, scale: float):
         h, w = pattern.shape[:2]
         sw, sh = max(1, round(w * scale)), max(1, round(h * scale))
         matrix, (nw, nh) = rotate_expand_matrix((sh, sw), angle)
@@ -203,20 +246,19 @@ class SurveyEngine:
         full = np.vstack([matrix, [0, 0, 1]]) @ S
         M = full[:2]
         pat = cv2.warpAffine(pattern, M, (nw, nh), flags=cv2.INTER_LINEAR)
-        mask = cv2.warpAffine(
-            np.ones(pattern.shape[:2], np.uint8), M, (nw, nh), flags=cv2.INTER_NEAREST
-        )
+        mask = cv2.warpAffine(mask, M, (nw, nh), flags=cv2.INTER_NEAREST)
         return pat, mask, M
 
     def _eval(
         self,
         pattern: np.ndarray,
+        mask: np.ndarray,
         angle: float,
         scale: float,
         roi: tuple[int, int, int, int] | None,
     ) -> list[_Candidate]:
         """Match one (angle, scale) on the whole coarse field or a full-field ROI."""
-        pat, mask, M = self._warp(pattern, angle, scale)
+        pat, mask, M = self._warp(pattern, mask, angle, scale)
         if roi is None:
             x0, y0, field = 0, 0, self.coarse_field
         else:
@@ -260,11 +302,16 @@ class SurveyEngine:
             (nw, nh),
         )
 
-    def search(self, pattern: np.ndarray) -> list[Match]:
+    def search(
+        self, pattern: np.ndarray, mask: np.ndarray, outlines: list[np.ndarray]
+    ) -> list[Match]:
+        """Best distinct placements of ``pattern`` (with its ``mask``), each carrying
+        ``outlines`` (photo coordinates at map scale) moved onto the map."""
         angles = np.arange(0.0, 360.0, _COARSE_ANGLE_STEP_DEG)
         small = _shrink(pattern)
+        small_mask = (_shrink(mask.astype(np.float32)) >= _OPAQUE_MIN).astype(np.uint8)
         tasks: list[Callable[[], list]] = [
-            (lambda a=a, s=s: self._eval(small, float(a), s, None))
+            (lambda a=a, s=s: self._eval(small, small_mask, float(a), s, None))
             for s in self.cfg.coarse_scales
             for a in angles
         ]
@@ -293,13 +340,13 @@ class SurveyEngine:
                 for fs in fine_scales:
                     fine_tasks.append(
                         lambda a=(seed.angle + da) % 360, s=seed.scale * fs, r=roi: (
-                            self._eval(pattern, float(a), float(s), r)
+                            self._eval(pattern, mask, float(a), float(s), r)
                         )
                     )
         fine = [c for chunk in _run_parallel(fine_tasks) for c in chunk]
         best = _distinct(fine, self.cfg.top_match_count)
         h, w = pattern.shape[:2]
-        return [_to_match(c, (w, h)) for c in best]
+        return [_to_match(c, (w, h), outlines) for c in best]
 
 
 def _shrink(field: np.ndarray) -> np.ndarray:
@@ -333,16 +380,33 @@ def _distinct(cands: list[_Candidate], count: int) -> list[_Candidate]:
     return kept
 
 
-def _to_match(c: _Candidate, photo_wh: tuple[int, int]) -> Match:
+def _outlines(alpha: np.ndarray | None, pattern_wh: tuple[int, int]) -> list:
+    """The photo's outline(s) in photo coordinates at map scale (pixel centres at
+    integers): its frame, or the edge of a shaped photo's opaque part."""
+    w, h = pattern_wh
+    if alpha is None:
+        return [np.array([[0, 0], [w, 0], [w, h], [0, h]], dtype=np.float64) - 0.5]
+    sx, sy = w / alpha.shape[1], h / alpha.shape[0]
+    contours, _ = cv2.findContours(
+        (alpha >= 128).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+    )
+    tolerance = _OUTLINE_TOLERANCE_PX / min(sx, sy)
+    return [
+        (cv2.approxPolyDP(c, tolerance, True).reshape(-1, 2) + 0.5) * [sx, sy] - 0.5
+        for c in contours
+    ]
+
+
+def _to_match(c: _Candidate, photo_wh: tuple[int, int], outlines: list) -> Match:
     w, h = photo_wh
-    corners = np.array([[0, 0], [w, 0], [w, h], [0, h]], dtype=np.float64) - 0.5
-    quad = transform_points(corners, c.matrix) + np.array([c.x, c.y])
+    polys = [transform_points(o, c.matrix) + np.array([c.x, c.y]) for o in outlines]
     centre = transform_points(np.array([[(w - 1) / 2, (h - 1) / 2]]), c.matrix)[0] + [
         c.x,
         c.y,
     ]
-    x0, y0 = np.floor(quad.min(0)).astype(int)
-    x1, y1 = np.ceil(quad.max(0)).astype(int)
+    points = np.vstack(polys)
+    x0, y0 = np.floor(points.min(0)).astype(int)
+    x1, y1 = np.ceil(points.max(0)).astype(int)
     angle = float(c.angle % 360)
     return Match(
         score=c.score,
@@ -353,7 +417,7 @@ def _to_match(c: _Candidate, photo_wh: tuple[int, int]) -> Match:
         center=(float(centre[0]), float(centre[1])),
         row=1,
         col=1,
-        contours=[np.round(quad).astype(np.int32)],
+        contours=[np.round(p).astype(np.int32) for p in polys],
         angle_deg=angle,
     )
 
@@ -373,28 +437,47 @@ def get_survey_engine(template: PreparedTemplate, cfg: SurveyConfig) -> SurveyEn
     return engine
 
 
-def _display_copy(rgb: np.ndarray) -> np.ndarray:
+def _display_copy(
+    rgb: np.ndarray, alpha: np.ndarray | None
+) -> tuple[np.ndarray, np.ndarray]:
+    """The photo capped for display, and its 0/255 mask (all 255 without ``alpha``)."""
     h, w = rgb.shape[:2]
     s = min(1.0, _DISPLAY_MAX_SIDE / max(h, w))
-    if s >= 1.0:
-        return rgb
-    return cv2.resize(rgb, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
+    if s < 1.0:
+        size = (round(w * s), round(h * s))
+        rgb = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
+        if alpha is not None:
+            alpha = cv2.resize(alpha, size, interpolation=cv2.INTER_AREA)
+    if alpha is None:
+        return rgb, np.full(rgb.shape[:2], 255, np.uint8)
+    return rgb, np.where(alpha >= 128, 255, 0).astype(np.uint8)
 
 
 def find_photo(
     photo_bgr: np.ndarray, template: PreparedTemplate, cfg: SurveyConfig
 ) -> MatchPayload:
-    """Place one photo (BGR array) on a prepared survey template. Public API."""
+    """Place one photo on a prepared survey template. Public API.
+
+    ``photo_bgr`` is a BGR array, or BGRA for a shaped photo (``imaging.load_photo``):
+    its transparent part is ignored, and the footprint follows its outline.
+    """
+    alpha = None
+    if (
+        photo_bgr.ndim == 3
+        and photo_bgr.shape[2] == 4
+        and photo_bgr[..., 3].min() < 255
+    ):
+        alpha = np.ascontiguousarray(photo_bgr[..., 3])
     photo_rgb = bgr_to_rgb(to_bgr(photo_bgr))
     engine = get_survey_engine(template, cfg)
-    pattern = engine.photo_pattern(photo_rgb)
-    matches = engine.search(pattern)
-    shown = _display_copy(photo_rgb)
+    pattern, mask = engine.photo_pattern(photo_rgb, alpha)
+    matches = engine.search(pattern, mask, _outlines(alpha, pattern.shape[1::-1]))
+    shown, shown_mask = _display_copy(photo_rgb, alpha)
     return MatchPayload(
         template_rgb=template.rgb,
         template_field=engine.field,
         piece_rgb=shown,
-        piece_mask=np.full(shown.shape[:2], 255, np.uint8),
+        piece_mask=shown_mask,
         piece_field=pattern,
         matches=matches,
         tabs_x=0,

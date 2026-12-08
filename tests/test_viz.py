@@ -271,12 +271,22 @@ def test_render_placement_pair_height():
 def test_rotate_photo_turns_clockwise_onto_a_grown_canvas():
     photo = np.zeros((20, 40, 3), np.uint8)
     photo[:, :20] = 255  # left half white
-    quarter = rotate_photo(photo, 90.0)
+    full = np.full(photo.shape[:2], 255, np.uint8)
+    quarter = rotate_photo(photo, full, 90.0)
     # rotate_expand_matrix may round the canvas up by a pixel.
     assert quarter.shape[0] == 40 and quarter.shape[1] in (20, 21)
     assert quarter[:18].mean() > 200 > 50 > quarter[22:].mean()  # left -> top
-    tilted = rotate_photo(photo, 30.0)
+    tilted = rotate_photo(photo, full, 30.0)
     assert tilted.shape[0] > 20 and tilted.shape[1] > 40  # nothing clipped
+
+
+def test_rotate_photo_shows_the_backdrop_outside_a_shaped_photo():
+    photo = np.full((20, 40, 3), 10, np.uint8)
+    mask = np.full(photo.shape[:2], 255, np.uint8)
+    mask[:, 30:] = 0  # the right quarter is transparent
+    shown = rotate_photo(photo, mask, 0.0, background=200)
+    assert (shown[:, :28] == 10).all()
+    assert (shown[:, 32:] == 200).all()
 
 
 def test_render_placement_pair_survey_accepts_any_angle():

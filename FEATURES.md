@@ -96,6 +96,9 @@ flying low over a field or plantation):
 - **Lighting-robust**: grayscale local normalisation on both sides cancels
   exposure, white-balance and shading differences between an old survey and
   today's photos
+- **Any shape**: a PNG or WebP with a transparent part is matched on its opaque
+  part only (the normalisation and the match are both masked), and its
+  footprint follows its outline
 - **Metric output**: map position in metres and pixels, rotation, footprint
   size, and the lead over the next candidate; the footprint quad is drawn on
   the map
@@ -108,7 +111,9 @@ The bundled `santa_farm` map is a synthetic Christmas-tree farm (140 × 95 m at
 at different heights (0.36–0.74 cm/px, footprints from 8.6 × 5.7 m to
 17.7 × 11.8 m) and it declares 0.3–0.8 cm/px. On 36 such photos the search
 placed 36/36 within 0.5 m (median 0.10 m, angle error ≤ 1.3°, 2.5 s each on a
-laptop CPU). `eval/data/surveys.csv` holds the ground truth for the shipped
+laptop CPU). Cut to a jigsaw-piece shape (54 % of each photo's area), 34/36
+landed within 0.5 m; the two misses are the photos with the narrowest lead
+uncut. `eval/data/surveys.csv` holds the ground truth for the shipped
 examples. The jigsaw gate does not include survey photos.
 
 ### 5. Correctness gate

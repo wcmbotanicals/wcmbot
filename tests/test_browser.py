@@ -26,6 +26,7 @@ import urllib.request
 from pathlib import Path
 
 import cv2
+import numpy as np
 import pytest
 from playwright.sync_api import Browser, Page, expect
 
@@ -512,6 +513,34 @@ def test_survey_only_app_places_an_example_photo(page: Page, survey_app_url: str
     assert abs(x_m - float(truth["x_m"])) < 0.5
     assert abs(y_m - float(truth["y_m"])) < 0.5
     assert abs((rot - float(truth["heading_deg"]) + 180) % 360 - 180) <= 3
+    expect(page.locator("#pair-view")).to_contain_text("Photo candidates: 1/")
+
+
+def test_survey_upload_keeps_a_shaped_photos_transparency(
+    page: Page, survey_app_url: str, tmp_path: Path
+):
+    # A PNG cut to an ellipse, white behind the cut: read as plain RGB, the white
+    # corners would drag the match off the photo's true position.
+    example = Path(__file__).resolve().parents[1] / "media/surveys/santa_farm"
+    photo = cv2.imread(str(example / "drone_photo_1.jpg"))
+    h, w = photo.shape[:2]
+    alpha = np.zeros((h, w), np.uint8)
+    axes = (round(0.42 * w), round(0.42 * h))
+    cv2.ellipse(alpha, (w // 2, h // 2), axes, 0, 0, 360, 255, -1, cv2.LINE_AA)
+    photo[alpha == 0] = 255
+    shaped = tmp_path / "shaped.png"
+    cv2.imwrite(str(shaped), np.dstack([photo, alpha]))
+
+    page.goto(survey_app_url)
+    _upload(page, shaped)
+    truth = _survey_truth("drone_photo_1.jpg")
+    location = page.locator("#location")
+    expect(location).to_contain_text("Map position:", timeout=SOLVE_TIMEOUT_MS)
+    match = re.search(r"x ([\d.]+) m, y ([\d.]+) m", location.inner_text())
+    assert match is not None
+    x_m, y_m = (float(v) for v in match.groups())
+    assert abs(x_m - float(truth["x_m"])) < 0.5
+    assert abs(y_m - float(truth["y_m"])) < 0.5
     expect(page.locator("#pair-view")).to_contain_text("Photo candidates: 1/")
 
 

@@ -37,6 +37,25 @@ def load_bgr(path: str) -> np.ndarray:
     return img
 
 
+def load_photo(path: str) -> np.ndarray:
+    """Load a survey photo: BGR uint8 as :func:`load_bgr`, or BGRA when the file has
+    a transparent part (a PNG or WebP alpha channel), which shapes the photo."""
+    img = load_bgr(path)
+    if is_heif(path):
+        return img
+    raw = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    if raw is None or raw.ndim != 3 or raw.shape[2] != 4:
+        return img
+    if raw.shape[:2] != img.shape[:2]:
+        raise RuntimeError(f"Alpha channel does not match the image: {path}")
+    alpha = raw[..., 3]
+    if alpha.dtype == np.uint16:
+        alpha = (alpha // 257).astype(np.uint8)
+    if alpha.min() == 255:
+        return img
+    return np.dstack([img, alpha])
+
+
 def to_bgr(img: np.ndarray) -> np.ndarray:
     """Coerce a grayscale / BGRA / BGR array to 3-channel BGR."""
     if img is None:
